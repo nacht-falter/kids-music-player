@@ -164,6 +164,18 @@ def test_shutdown_calls(monkeypatch):
         # Should call os.system for shutdown if not DEVELOPMENT
         mock_system.assert_called_with("sudo shutdown -h now")
 
+def test_shutdown_pauses_before_the_sound(monkeypatch):
+    """The shutdown sound must not play over the music"""
+    monkeypatch.delenv("DEVELOPMENT", raising=False)
+    order = MagicMock()
+    player = order.player
+    with patch("utils.play_sound", order.play_sound), \
+         patch("os.system"), patch("logging.shutdown"):
+        shutdown(player)
+    names = [c[0] for c in order.mock_calls]
+    assert names.index("player.pause_playback") < names.index("play_sound")
+
+
 def test_shutdown_development(monkeypatch):
     player = MagicMock()
     sync_done = MagicMock()

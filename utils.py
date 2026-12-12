@@ -399,10 +399,12 @@ def shutdown(player, sync_done=None):
         play_sound("shutdown")
         return
 
-    play_sound("shutdown", blocking=True)
+    # Pause first, so the shutdown sound plays on its own rather than over
+    # the music.
     if player:
         player.pause_playback()
         player.save_playback_state()
+    play_sound("shutdown", blocking=True)
 
     if led:
         led.turn_off_led(23)
