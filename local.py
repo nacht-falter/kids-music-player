@@ -48,6 +48,10 @@ class AudioPlayer:
         )
         self.location = location
         self.playing = False
+        # The button handler asks this to choose between toggling and a fresh
+        # play() from the stored position - see SpotifyPlayer. Without it every
+        # pause press on a local-only box raised AttributeError.
+        self.playback_started = False
         logging.info("AudioPlayer initialized for RFID %s", self.rfid)
 
     def check_playback_status(self):
@@ -78,10 +82,12 @@ class AudioPlayer:
         if position and position != "0%":
             mpc("-q", "seek", position)
         self.playing = True
+        self.playback_started = True
 
     def toggle_playback(self):
         mpc("-q", "toggle")
         self.playing = not self.playing
+        self.playback_started = True
         logging.info("Toggled playback: %s",
                      "Playing" if self.playing else "Paused")
 

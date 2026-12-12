@@ -297,6 +297,55 @@ class TestTogglingWithNoPlayer:
         assert player.playback_started is True
 
 
+class TestTogglingALocalPlayer:
+    """The toggle button with a real AudioPlayer, not a MagicMock
+
+    A MagicMock has every attribute, so the tests above passed while the
+    handler read playback_started, which only SpotifyPlayer had: on toem3, the
+    first local-only box with buttons, every pause press raised AttributeError.
+    """
+
+    @pytest.fixture
+    def mpc_calls(self):
+        import subprocess
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv[1:])
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with patch("local.subprocess.run", run):
+            yield calls
+
+    def _press(self, handler, player):
+        handler.get_player = MagicMock(return_value=player)
+        with patch("buttons.utils"), patch("buttons.led", None):
+            handler.handle_action("toggle_playback")
+
+    def test_pause_after_a_card_scan_toggles(self, handler, mpc_calls):
+        from local import AudioPlayer
+        player = AudioPlayer("rfid1", None, "Album")
+        player.play()
+        mpc_calls.clear()
+
+        self._press(handler, player)
+
+        assert mpc_calls == [["-q", "toggle"]]
+        assert player.playing is False
+
+    def test_a_fresh_player_starts_from_the_stored_position(self, handler,
+                                                            mpc_calls):
+        from local import AudioPlayer
+        player = AudioPlayer("rfid1", '{"track": 4, "position": "30%"}',
+                             "Album")
+
+        self._press(handler, player)
+
+        assert ["-q", "add", "Album"] in mpc_calls
+        assert ["-q", "play", "4"] in mpc_calls
+        assert player.playback_started is True
+
+
 # --- volume (IR only; toem2 has a hardware pot) ------------------------------
 
 def _scontrols(*names):
