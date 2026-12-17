@@ -280,3 +280,50 @@ def test_a_local_only_device_starts_and_skips_the_token_check(monkeypatch, tmp_p
             patch("main.spotify.check_refresh_token_age") as token_age:
         assert application.initialize()
     token_age.assert_not_called()
+
+
+def test_a_missing_reader_does_not_end_the_program(app, monkeypatch):
+    """toem3, 2026-12-17: the reader had not enumerated, the program exited 0,
+    systemd left it stopped, and the buttons died with it. Keep looking instead.
+    """
+    reader = MagicMock()
+    reader.read_code.return_value = "CARD1"
+    attempts = [FileNotFoundError("no reader"), FileNotFoundError("no reader"),
+                reader]
+
+    with patch("main.RfidReader", side_effect=attempts), \
+            patch("main.time.sleep") as sleep:
+        assert app.next_card() == "CARD1"
+
+    assert sleep.call_count == 2
+    assert app.rfid_reader is reader
+
+
+def test_an_unplugged_reader_is_reconnected(app):
+    """read_loop raises OSError (ENODEV) when the USB device goes away"""
+    lost = MagicMock()
+    lost.read_code.side_effect = OSError(19, "No such device")
+    lost.close.side_effect = OSError(19, "No such device")
+    back = MagicMock()
+    back.read_code.return_value = "CARD2"
+    app.rfid_reader = lost
+
+    with patch("main.RfidReader", return_value=back), \
+            patch("main.time.sleep"):
+        assert app.next_card() == "CARD2"
+
+    lost.close.assert_called_once()
+    assert app.rfid_reader is back
+
+
+def test_setup_without_a_reader_does_not_wait_for_it(app, caplog):
+    """The start sound, status page and buttons must not wait on the reader"""
+    with patch("main.RfidReader", side_effect=FileNotFoundError("no reader")), \
+            patch("main.buttons.create_button_handler"), \
+            patch("main.time.sleep") as sleep, \
+            caplog.at_level("ERROR"):
+        app.setup_hardware()
+
+    sleep.assert_not_called()
+    assert app.rfid_reader is None
+    assert "Card reader not found" in caplog.text

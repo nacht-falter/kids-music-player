@@ -34,6 +34,13 @@ class RFIDMusicPlayer:
     # against keeping the wifi radio out of power save on a battery device.
     SYNC_INTERVAL = 60
 
+    # How often to look for a missing card reader, in seconds. A missing
+    # reader used to end the program, and with it the buttons, the status page
+    # and the idle shutdown - all of which work without one. It also exited 0,
+    # so Restart=on-failure left the box silent until a reboot (toem3,
+    # 2026-12-17: the reader had not enumerated). Now the program waits for it.
+    READER_RETRY_INTERVAL = 5
+
     def __init__(self):
         self.player = None
         self.log_path = None
@@ -163,11 +170,46 @@ class RFIDMusicPlayer:
         except (RuntimeError, FileNotFoundError) as e:
             logging.warning("Input handler setup failed: %s", e)
 
-        # Create rfid reader
+        # One look only: if the reader is not there yet, next_card() keeps
+        # looking, so nothing else has to wait for it.
+        if not self.connect_reader():
+            logging.error("Card reader not found - cards cannot be read until "
+                          "it appears; looking for it every %ds",
+                          self.READER_RETRY_INTERVAL)
+
+    def connect_reader(self):
+        """Try once to open the card reader; True if it is now open"""
         try:
             self.rfid_reader = RfidReader()
-        except (ValueError, FileNotFoundError) as e:
-            logging.error(f"Failed to initialize RFID reader: {e}")
+        except (FileNotFoundError, OSError) as e:
+            # OSError: a device can vanish, or refuse to open, mid-sweep.
+            logging.debug("Card reader not available: %s", e)
+            return False
+        return True
+
+    def drop_reader(self):
+        reader, self.rfid_reader = self.rfid_reader, None
+        if reader:
+            try:
+                reader.close()
+            except OSError:
+                pass  # already gone with the device
+
+    def next_card(self):
+        """Block until a card is scanned, waiting out a missing reader"""
+        while True:
+            if self.rfid_reader is None:
+                if not self.connect_reader():
+                    time.sleep(self.READER_RETRY_INTERVAL)
+                    continue
+                logging.info("Card reader is back")
+            try:
+                return self.rfid_reader.read_code()
+            except OSError as e:
+                # Unplugged, or a brownout reset the USB port.
+                logging.error("Card reader lost (%s) - looking for it every "
+                              "%ds", e, self.READER_RETRY_INTERVAL)
+                self.drop_reader()
 
     def start_status_page(self):
         """Serve the device's own status page, if it can be served
@@ -344,12 +386,7 @@ class RFIDMusicPlayer:
             self.reset_last_activity()
 
             while True:
-                # Wait for RFID input
-                if self.rfid_reader:
-                    rfid = self.rfid_reader.read_code()
-                else:
-                    logging.error("RFID reader not initialized")
-                    break
+                rfid = self.next_card()
                 self.reset_last_activity()
                 self.handle_rfid_scan(rfid)
 
@@ -365,8 +402,7 @@ class RFIDMusicPlayer:
 
     def cleanup(self):
         """Clean up resources."""
-        if self.rfid_reader:
-            self.rfid_reader.close()
+        self.drop_reader()
         if self.db:
             self.db.close()
 
