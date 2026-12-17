@@ -516,10 +516,18 @@ def player_rows(app):
             # The watchdog calls os._exit(0) in this mode, and exit 0 is not a
             # failure, so Restart=on-failure leaves the service stopped while
             # the Pi stays powered on: alive, silent, ignoring every card.
-            note = ("in %s the player stops (DEVELOPMENT=true, so the Pi "
-                    "stays on)" % format_duration(left))
+            what = "the player stops (DEVELOPMENT=true, so the Pi stays on)"
         else:
-            note = "in %s the device switches itself off" % format_duration(left)
+            what = "the device switches itself off"
+        player = app.player
+        if player and player.playing:
+            # The watchdog resets the timer on every playback check, so the
+            # time left only ever wobbles between idle_time and 30 s less -
+            # shown as a countdown it read "29 min" for a whole album.
+            note = "not counting down while playing; %s %s after it stops" % (
+                what, format_duration(app.idle_time))
+        else:
+            note = "in %s %s" % (format_duration(left), what)
         rows.append(("Idle timeout", note, FLAT))
 
         rows.append(("Card reader", "ready" if app.rfid_reader

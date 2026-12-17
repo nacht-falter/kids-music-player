@@ -405,3 +405,20 @@ def test_stopped_mpd_is_only_a_warning_next_to_spotify(app, monkeypatch):
 
 def test_local_only_log_has_no_spotifyd_section(app, local_only):
     assert "spotifyd" not in status_web.log_part(app)
+
+
+def test_idle_timeout_is_not_shown_as_a_countdown_while_playing(app, monkeypatch):
+    """Playback resets the timer every 30 s, so a countdown sat at "29 min" """
+    monkeypatch.delenv("DEVELOPMENT", raising=False)
+    app.player = SimpleNamespace(playing=True)
+    note = value_of(status_web.player_rows(app), "Idle timeout")
+    assert note.startswith("not counting down while playing")
+    assert "30 min after it stops" in note
+
+
+def test_idle_timeout_counts_down_when_paused(app, monkeypatch):
+    monkeypatch.delenv("DEVELOPMENT", raising=False)
+    app.player = SimpleNamespace(playing=False)
+    monkeypatch.setattr(status_web.time, "monotonic", lambda: 600.0)
+    note = value_of(status_web.player_rows(app), "Idle timeout")
+    assert note == "in 20 min the device switches itself off"
