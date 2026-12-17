@@ -752,32 +752,15 @@ def _player_response(device_id, is_playing, status=200):
     r.json.return_value = {"device": {"id": device_id}, "is_playing": is_playing}
     return r
 
-def test_device_is_playing_true_for_our_device(monkeypatch):
+def test_current_playback_returns_the_payload(monkeypatch):
     monkeypatch.setenv("SPOTIFY_DEVICE_ID", "ours")
     import spotify
     with patch.object(spotify, "get_auth_manager") as am, \
             patch("spotify._session.get", return_value=_player_response("ours", True)):
         am.return_value.get_token.return_value = "tok"
-        assert spotify.device_is_playing() is True
+        assert spotify.current_playback()["device"]["id"] == "ours"
 
-def test_device_is_playing_false_when_another_device_plays(monkeypatch):
-    """A phone playing to itself must not keep our speaker awake"""
-    monkeypatch.setenv("SPOTIFY_DEVICE_ID", "ours")
-    import spotify
-    with patch.object(spotify, "get_auth_manager") as am, \
-            patch("spotify._session.get", return_value=_player_response("phone", True)):
-        am.return_value.get_token.return_value = "tok"
-        assert spotify.device_is_playing() is False
-
-def test_device_is_playing_false_when_paused(monkeypatch):
-    monkeypatch.setenv("SPOTIFY_DEVICE_ID", "ours")
-    import spotify
-    with patch.object(spotify, "get_auth_manager") as am, \
-            patch("spotify._session.get", return_value=_player_response("ours", False)):
-        am.return_value.get_token.return_value = "tok"
-        assert spotify.device_is_playing() is False
-
-def test_device_is_playing_fails_closed(monkeypatch):
+def test_current_playback_fails_closed(monkeypatch):
     """Any doubt must not pin the device awake - it runs on a battery"""
     monkeypatch.setenv("SPOTIFY_DEVICE_ID", "ours")
     import spotify
@@ -786,23 +769,39 @@ def test_device_is_playing_fails_closed(monkeypatch):
     with patch.object(spotify, "get_auth_manager") as am, \
             patch("spotify._session.get", return_value=MagicMock(status_code=204)):
         am.return_value.get_token.return_value = "tok"
-        assert spotify.device_is_playing() is False
+        assert spotify.current_playback() is None
 
     # network error
     with patch.object(spotify, "get_auth_manager") as am, \
             patch("spotify._session.get",
                   side_effect=requests.RequestException("down")):
         am.return_value.get_token.return_value = "tok"
-        assert spotify.device_is_playing() is False
+        assert spotify.current_playback() is None
 
     # no token
     with patch.object(spotify, "get_auth_manager") as am:
         am.return_value.get_token.return_value = None
-        assert spotify.device_is_playing() is False
+        assert spotify.current_playback() is None
 
     # no device configured
     monkeypatch.delenv("SPOTIFY_DEVICE_ID", raising=False)
-    assert spotify.device_is_playing() is False
+    assert spotify.current_playback() is None
+
+def test_device_command_targets_this_device(monkeypatch):
+    monkeypatch.setenv("SPOTIFY_DEVICE_ID", "ours")
+    import spotify
+    ok = MagicMock(raise_for_status=MagicMock(return_value=None))
+    with patch("spotify._session.post", return_value=ok) as post:
+        assert spotify.device_command("post", "next") is True
+    assert post.call_args.args[0].endswith("/me/player/next?device_id=ours")
+
+def test_a_failed_device_command_is_audible(monkeypatch):
+    import spotify
+    with patch("spotify._session.put",
+               side_effect=requests.RequestException("down")), \
+            patch("spotify.utils.play_sound") as sound:
+        assert spotify.device_command("put", "pause") is False
+    sound.assert_called_once_with("playback_error")
 
 # --- previous-track behaviour ------------------------------------------------
 def test_previous_restarts_the_track_when_past_the_threshold(monkeypatch):

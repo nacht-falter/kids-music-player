@@ -464,6 +464,21 @@ python status_web.py
 - Connect speakers/headphones to Pi's audio output
 - Optional: Wire GPIO buttons/LEDs as per your hardware configuration
 
+### What the buttons act on
+
+The buttons act on whatever is audible on the box, not only on a scanned card. A
+podcast pushed from a phone, or an mpd queue started from the command line, is
+paused, resumed and skipped like a card's album; it is not replaced by the last card.
+Only when the box is silent (nothing loaded, or the Spotify session has moved to
+another speaker) does play start the box's own card again. After a reboot that is
+always the last card played, never other content.
+
+When the music that is playing is a card's album, the player recognises the card and
+loads it, without interrupting the music. This covers a phone pushing a card's album
+and a restart of the player under running music. Its position is then saved as usual
+and it counts as the last card played. The position of content that is not a card is
+never saved.
+
 ## Troubleshooting
 
 ### MPD Issues
@@ -536,8 +551,8 @@ the next, the next scan starts the following episode, and the series wraps round
 first once the last one finishes. Stopping part way through and rescanning resumes where
 the child left off, as with any card.
 
-Buttons keep skipping tracks, since the tracks within an episode are chapters. Pressing
-next or previous **twice in quick succession** moves a whole episode.
+Buttons keep skipping tracks, since the tracks within an episode are chapters.
+Re-scanning the card while it plays moves to the next episode.
 
 **The playlist must be public.** Spotify makes a private playlist visible only to the
 account that owns it, so a private one cannot be read by a player signed in as a different

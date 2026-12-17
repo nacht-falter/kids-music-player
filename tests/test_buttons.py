@@ -9,6 +9,30 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 import buttons
+import live
+
+
+class FakeLive:
+    """A speaker that reports `snap` and records what it was told to do"""
+
+    def __init__(self, snap=live.IDLE, owned=False, ok=True):
+        self.snap, self.owned, self.ok = snap, owned, ok
+        self.commands = []
+
+    def snapshot(self, player=None):
+        return self.snap
+
+    def owned_by(self, player, snap):
+        return self.owned
+
+    def _command(name):
+        def run(self):
+            self.commands.append(name)
+            return self.ok
+        return run
+
+    pause, resume = _command("pause"), _command("resume")
+    next, previous = _command("next"), _command("previous")
 
 
 @pytest.fixture
@@ -30,6 +54,8 @@ def handler():
     # Spotify actions run inline, so tests can assert on them the moment
     # handle_action() returns. The threaded path has its own tests below.
     h._start_worker = lambda target: target()
+    # Nothing playing unless a test says so: the card logic decides.
+    h.live = FakeLive()
     return h
 
 
@@ -298,7 +324,7 @@ class TestTogglingWithNoPlayer:
 
 
 class TestTogglingALocalPlayer:
-    """The toggle button with a real AudioPlayer, not a MagicMock
+    """The toggle button with a real AudioPlayer and MpdLive, not MagicMocks
 
     A MagicMock has every attribute, so the tests above passed while the
     handler read playback_started, which only SpotifyPlayer had: on toem3, the
@@ -306,44 +332,75 @@ class TestTogglingALocalPlayer:
     """
 
     @pytest.fixture
-    def mpc_calls(self):
+    def mpd(self):
         import subprocess
-        calls = []
+
+        class Mpd:
+            status = "Track\n[playing] #1/2   0:47/3:21 (23%)\nvolume: n/a\n"
+            queue = ["Album/01.mp3", "Album/02.mp3"]
+            calls = []
 
         def run(argv, **kwargs):
-            calls.append(argv[1:])
-            return subprocess.CompletedProcess(argv, 0, "", "")
+            args = argv[1:]
+            Mpd.calls.append(args)
+            out = ""
+            if args == ["status"]:
+                out = Mpd.status
+            elif args[-1:] == ["playlist"]:
+                out = "".join(f + "\n" for f in Mpd.queue)
+            return subprocess.CompletedProcess(argv, 0, out, "")
 
+        Mpd.calls = []
         with patch("local.subprocess.run", run):
-            yield calls
+            yield Mpd
 
-    def _press(self, handler, player):
+    def _press(self, handler, player, action="toggle_playback"):
+        handler.live = live.MpdLive()
         handler.get_player = MagicMock(return_value=player)
         with patch("buttons.utils"), patch("buttons.led", None):
-            handler.handle_action("toggle_playback")
+            handler.handle_action(action)
 
-    def test_pause_after_a_card_scan_toggles(self, handler, mpc_calls):
+    def _commands(self, mpd):
+        return [c for c in mpd.calls if c[:1] == ["-q"]]
+
+    def test_pause_after_a_card_scan_pauses(self, handler, mpd):
         from local import AudioPlayer
         player = AudioPlayer("rfid1", None, "Album")
-        player.play()
-        mpc_calls.clear()
+        player.playing = player.playback_started = True
 
         self._press(handler, player)
 
-        assert mpc_calls == [["-q", "toggle"]]
+        assert self._commands(mpd) == [["-q", "pause"]]
         assert player.playing is False
 
     def test_a_fresh_player_starts_from_the_stored_position(self, handler,
-                                                            mpc_calls):
+                                                            mpd):
         from local import AudioPlayer
+        mpd.status = "volume: n/a\n"   # stopped: nothing here
+        mpd.queue = []
         player = AudioPlayer("rfid1", '{"track": 4, "position": "30%"}',
                              "Album")
 
         self._press(handler, player)
 
-        assert ["-q", "add", "Album"] in mpc_calls
-        assert ["-q", "play", "4"] in mpc_calls
+        assert ["-q", "add", "Album"] in mpd.calls
+        assert ["-q", "play", "4"] in mpd.calls
         assert player.playback_started is True
+
+    def test_a_command_line_queue_is_paused_not_replaced(self, handler, mpd):
+        """toem3, 2026-12-17: the card saved the other queue's track 17"""
+        from local import AudioPlayer
+        mpd.queue = ["Library/a.mp3", "Album/01.mp3"]
+        player = AudioPlayer("rfid1", None, "Album")
+
+        self._press(handler, player)
+
+        assert self._commands(mpd) == [["-q", "pause"]]
+
+    def test_skip_on_a_command_line_queue_skips_it(self, handler, mpd):
+        mpd.queue = ["Library/a.mp3", "Library/b.mp3"]
+        self._press(handler, None, "next_track")
+        assert self._commands(mpd) == [["-q", "next"]]
 
 
 # --- volume (IR only; toem2 has a hardware pot) ------------------------------
@@ -922,3 +979,71 @@ def test_volume_beeps_after_the_change_not_during_it(handler):
         handler.handle_action("volume_down")
 
     assert order == ["amixer", "volume_down"]
+
+
+# --- buttons control what plays here, card or not (TODO 43, step 3) ----------
+
+class TestPlaybackThatIsNotACard:
+    """Phones push to the toems regularly; a press must not replace that"""
+
+    PODCAST = "spotify:show:podcast"
+
+    def _press(self, handler, action, snap, player=None, owned=False):
+        handler.live.snap, handler.live.owned = snap, owned
+        handler.get_player = MagicMock(return_value=player)
+        with patch("buttons.utils") as mock_utils, patch("buttons.led", None):
+            handler.handle_action(action)
+        return mock_utils
+
+    def test_play_pauses_it(self, handler):
+        player = MagicMock()
+        self._press(handler, "toggle_playback",
+                    live.Snapshot("playing", self.PODCAST), player)
+        assert handler.live.commands == ["pause"]
+        player.toggle_playback.assert_not_called()
+        player.play.assert_not_called()
+
+    def test_play_again_resumes_it(self, handler):
+        self._press(handler, "toggle_playback",
+                    live.Snapshot("playing", self.PODCAST))
+        mock_utils = self._press(handler, "toggle_playback",
+                                 live.Snapshot("paused", self.PODCAST))
+        assert handler.live.commands == ["pause", "resume"]
+        mock_utils.create_player.assert_not_called()
+
+    def test_paused_content_it_did_not_pause_gives_way_to_the_card(
+            self, handler):
+        """After a reboot, play resumes only a card"""
+        player = MagicMock(playback_started=True)
+        self._press(handler, "toggle_playback",
+                    live.Snapshot("paused", self.PODCAST), player)
+        assert handler.live.commands == []
+        player.toggle_playback.assert_called_once()
+
+    def test_next_skips_within_it(self, handler):
+        player = MagicMock()
+        self._press(handler, "next_track",
+                    live.Snapshot("playing", self.PODCAST), player)
+        assert handler.live.commands == ["next"]
+        player.next_track.assert_not_called()
+
+    def test_previous_with_no_card_loaded_works_too(self, handler):
+        mock_utils = self._press(handler, "previous_track",
+                                 live.Snapshot("playing", self.PODCAST))
+        assert handler.live.commands == ["previous"]
+        assert "error" not in [c.args[0]
+                               for c in mock_utils.play_sound.call_args_list]
+
+    def test_the_cards_own_playback_goes_to_the_card(self, handler):
+        player = MagicMock()
+        self._press(handler, "next_track",
+                    live.Snapshot("playing", "spotify:album:A"), player,
+                    owned=True)
+        assert handler.live.commands == []
+        player.next_track.assert_called_once()
+
+    def test_a_silent_box_reclaims_with_the_card(self, handler):
+        player = MagicMock()
+        self._press(handler, "next_track", live.IDLE, player)
+        assert handler.live.commands == []
+        player.next_track.assert_called_once()

@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 
+import live
 import utils
 
 try:
@@ -77,6 +78,13 @@ class PlayerActionHandler:
         self._spotify_state = threading.Lock()
         self._spotify_busy = False
         self._held_press = None
+
+        # Asks the speaker what it is playing; built on first press, so tests
+        # and the IR thread's startup do not touch Spotify or mpd. The context
+        # this handler paused when it was not a card's, so the next play
+        # press resumes it rather than replacing it with the last card.
+        self.live = None
+        self._paused_foreign = None
 
         # Detected once: the control does not change while we run, and probing
         # on every keypress would add a subprocess to each one.
@@ -201,9 +209,46 @@ class PlayerActionHandler:
             with self.player_lock:
                 utils.shutdown(self.get_player())
 
+    def _live(self):
+        if self.live is None:
+            self.live = live.backend()
+        return self.live
+
+    def _foreign_snapshot(self, player):
+        """What plays here if it is not the loaded card's, else None (TODO 43)
+
+        Buttons control what is audible on this box, whoever started it: a
+        phone's podcast is paused or skipped, not replaced by a card. Only a
+        silent box - nothing here, or the session moved to another speaker -
+        falls through to the card, which then reclaims the speaker.
+        """
+        backend = self._live()
+        snap = backend.snapshot(player)
+        if not snap.here:
+            return None
+        if player and backend.owned_by(player, snap):
+            return None
+        return snap
+
     def _handle_toggle_playback(self):
         with self.player_lock:
             player = self.get_player()
+            foreign = self._foreign_snapshot(player)
+            if foreign and foreign.playing:
+                logging.info("Pausing playback that is not a card's.")
+                utils.play_sound("toggle_playback")
+                if self._live().pause():
+                    self._paused_foreign = foreign.context
+                return
+            if foreign and foreign.context == self._paused_foreign:
+                logging.info("Resuming playback that is not a card's.")
+                utils.play_sound("toggle_playback")
+                self._live().resume()
+                self._paused_foreign = None
+                return
+            # Paused foreign content this handler did not pause - from before
+            # a reboot, say - is not resumed: after a reboot only a card is.
+            self._paused_foreign = None
             if player:
                 logging.info("Toggle playback action triggered.")
                 utils.play_sound("toggle_playback")
@@ -223,6 +268,11 @@ class PlayerActionHandler:
     def _handle_next_track(self):
         with self.player_lock:
             player = self.get_player()
+            if self._foreign_snapshot(player):
+                logging.info("Next track on playback that is not a card's.")
+                utils.play_sound("next_track")
+                self._live().next()
+                return
             if player:
                 logging.info("Next track action triggered.")
                 utils.play_sound("next_track")
@@ -235,6 +285,11 @@ class PlayerActionHandler:
     def _handle_previous_track(self):
         with self.player_lock:
             player = self.get_player()
+            if self._foreign_snapshot(player):
+                logging.info("Previous track on playback that is not a card's.")
+                utils.play_sound("previous_track")
+                self._live().previous()
+                return
             if player:
                 logging.info("Previous track action triggered.")
                 utils.play_sound("previous_track")

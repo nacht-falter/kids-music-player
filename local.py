@@ -35,16 +35,24 @@ def status_line():
     return lines[1] if len(lines) > 1 else None
 
 
-def mpd_is_playing():
-    """Whether mpd is playing anything, card or not
+def queue_files():
+    """The files in mpd's queue, in order"""
+    return [f for f in (mpc("-f", "%file%", "playlist") or "").splitlines()
+            if f]
 
-    For the idle watchdog when no card is loaded: a player restart leaves mpd
-    playing with nothing in this process to ask, and the box used to switch
-    off mid-album (toem3, 2026-12-17). Paused, stopped or mpd unreachable all
-    count as not playing, as with spotify.device_is_playing().
+
+def queue_belongs_to(files, location):
+    """Whether a queue is exactly what a card at `location` loads
+
+    A card loads one folder (or one file), so its queue is that and nothing
+    else. A queue with anything else in it was put together by hand - on
+    2026-12-17 toem3's held the whole library, and the card playing its
+    folder's 4th track saved "track 17", which its own 10-track album does
+    not have.
     """
-    line = status_line()
-    return bool(line) and line.startswith("[playing]")
+    prefix = location.rstrip("/") + "/"
+    return bool(files) and all(f == location or f.startswith(prefix)
+                               for f in files)
 
 
 class AudioPlayer:
@@ -88,7 +96,15 @@ class AudioPlayer:
 
         track = str(self.playback_state.get("track") or "").strip()
         # A track number saved while mpd was stopped is empty; start at 1.
-        mpc("-q", "play", track if track.isdigit() else "1")
+        track = track if track.isdigit() else "1"
+        if mpc("-q", "play", track) is None and track != "1":
+            # A stored track the album does not have - the files changed, or
+            # a foreign queue's position was saved before TODO 43. Silence
+            # would be the alternative.
+            logging.warning("Track %s is not in %s; starting at track 1",
+                            track, self.location)
+            self.playback_state = {"track": 1, "position": "0%"}
+            mpc("-q", "play", "1")
 
         position = str(self.playback_state.get("position") or "").strip()
         if position and position != "0%":
@@ -96,9 +112,30 @@ class AudioPlayer:
         self.playing = True
         self.playback_started = True
 
+    def owns_playback(self):
+        """Whether mpd's queue is this card's album"""
+        return queue_belongs_to(queue_files(), self.location)
+
     def toggle_playback(self):
-        mpc("-q", "toggle")
-        self.playing = not self.playing
+        # Look first. A blind `mpc toggle` acted on whatever mpd held and
+        # flipped our flag regardless, so on a queue started elsewhere the flag
+        # ended up inverted and the card saved the other queue's position.
+        line = status_line()
+        if not self.owns_playback():
+            logging.info("Reclaiming playback for RFID %s (mpd's queue is "
+                         "not ours)", self.rfid)
+            self.play()
+            return
+        if line is None:
+            # Our album ran out: start it over from the saved state.
+            self.play()
+            return
+        if line.startswith("[playing]"):
+            mpc("-q", "pause")
+            self.playing = False
+        else:
+            mpc("-q", "play")
+            self.playing = True
         self.playback_started = True
         logging.info("Toggled playback: %s",
                      "Playing" if self.playing else "Paused")
@@ -109,11 +146,21 @@ class AudioPlayer:
         logging.info("Playback paused")
 
     def next_track(self):
+        if not self.owns_playback():
+            logging.info("Reclaiming playback for RFID %s instead of skipping",
+                         self.rfid)
+            self.play()
+            return
         mpc("-q", "next")
         self.playing = True
         logging.info("Next track")
 
     def previous_track(self):
+        if not self.owns_playback():
+            logging.info("Reclaiming playback for RFID %s instead of going "
+                         "back", self.rfid)
+            self.play()
+            return
         # Same rule as SpotifyPlayer: past the first few seconds, restart the
         # current track instead of skipping back.
         if self._elapsed_seconds() > self.RESTART_THRESHOLD_SECONDS:
@@ -152,6 +199,12 @@ class AudioPlayer:
         import utils
 
         try:
+            if not self.owns_playback():
+                # Another queue's position would be nonsense for this card;
+                # keep the last one we recorded from our own.
+                logging.info("mpd's queue is not ours; keeping the last known "
+                             "position for RFID %s", self.rfid)
+                return
             line = status_line()
             if line is None:
                 # Stopped. The player only ever pauses, so mpd stops on its

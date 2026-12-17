@@ -284,39 +284,65 @@ def check_refresh_token_age():
 
 
 
-def device_is_playing():
-    """Whether our configured Spotify device is currently playing anything
+def configured_device_id():
+    return os.environ.get("SPOTIFY_DEVICE_ID")
 
-    Deliberately independent of any SpotifyPlayer. The idle watchdog needs to
-    know the speaker is in use even when no card has been scanned since boot -
-    audio pushed to it from a phone, say - and in that state there is no player
-    object to ask.
 
-    Returns False on any doubt (no token, no device configured, network error):
-    the caller uses this to *prevent* an idle shutdown, so failing closed keeps
-    the battery-saving behaviour rather than pinning the device awake.
+def current_playback():
+    """The account's live playback payload, or None
+
+    Deliberately independent of any SpotifyPlayer: music can be playing on
+    this box with no card loaded - pushed from a phone, or left running in
+    spotifyd across a restart of the player - and then there is no player
+    object to ask. See live.SpotifyLive.
+
+    None on any doubt (no token, no device configured, network error) as well
+    as on 204, nothing playing anywhere. The idle watchdog reads that as "not
+    playing", so failing closed keeps the battery-saving behaviour rather than
+    pinning the device awake.
     """
-    device_id = os.environ.get("SPOTIFY_DEVICE_ID")
-    if not device_id:
-        return False
-
+    if not configured_device_id():
+        return None
     try:
         token = get_auth_manager().get_token()
         if not token:
-            return False
-
+            return None
         response = _api(
             "get", "https://api.spotify.com/v1/me/player",
             headers={"Authorization": "Bearer " + token})
         if response.status_code == 204:
-            return False
+            return None
         response.raise_for_status()
-
-        playback = response.json()
-        return ((playback.get("device") or {}).get("id") == device_id
-                and bool(playback.get("is_playing")))
+        return response.json()
     except (requests.RequestException, ValueError) as e:
-        logging.debug("Could not check whether the device is playing: %s", e)
+        logging.debug("Could not read the current playback: %s", e)
+        return None
+
+
+def device_command(verb, endpoint):
+    """pause/play/next/previous on this device, whatever it is playing
+
+    For content that is not a card's - a podcast pushed from a phone, say -
+    which the buttons now control rather than replace (TODO 43). A card's own
+    playback goes through its SpotifyPlayer instead, which keeps the position
+    bookkeeping. True on success; a failure is logged and made audible, since
+    a button press is always behind it.
+    """
+    url = (f"https://api.spotify.com/v1/me/player/{endpoint}"
+           f"?device_id={configured_device_id()}")
+    try:
+        token = get_auth_manager().get_token()
+        if not token:
+            raise SpotifyAuthError("No Spotify access token available")
+        kwargs = {"json": {}} if endpoint == "play" else {}
+        response = _api(verb, url, headers={"Authorization": "Bearer " + token},
+                        **kwargs)
+        response.raise_for_status()
+        logging.info("Spotify %s on content that is not a card's", endpoint)
+        return True
+    except requests.RequestException as e:
+        logging.error("Spotify %s failed: %s", endpoint, e)
+        utils.play_sound("playback_error")
         return False
 
 
@@ -376,6 +402,9 @@ class SpotifyPlayer:
         # track, True when we asked for a change without naming it, None when
         # we asked for nothing.
         self.expected_track = None
+        # The payload of the last status check; see reuse_status_once().
+        self.last_playback = None
+        self._reuse_status = False
         logging.info("SpotifyPlayer initialized for RFID %s", rfid)
 
     def _get_headers(self):
@@ -767,9 +796,11 @@ class SpotifyPlayer:
                 # kept it True after playback stopped, so callers reasoning
                 # about whether we are still playing read stale state.
                 self.playing = False
+                self.last_playback = None
                 return None
             response.raise_for_status()
             playback = response.json()
+            self.last_playback = playback
             # Spotify sends explicit nulls for these, so a dict default is not
             # enough - it only applies when the key is absent.
             device_id = (playback.get("device") or {}).get("id")
@@ -784,8 +815,26 @@ class SpotifyPlayer:
                 self._note_track(playback)
             return playback
         except requests.RequestException as e:
+            self.last_playback = None
             self.handle_exception("Playback status check failed", e)
             return None
+
+    def reuse_status_once(self):
+        """Let the next decision use the status check just taken
+
+        For a button press that has just looked (live.SpotifyLive.snapshot)
+        and now acts: a press should cost one round trip, not two. One-shot
+        rather than an age limit, so a status check taken for anything else -
+        the watchdog's, say - never decides a press.
+        """
+        self._reuse_status = True
+
+    def _fresh_playback(self):
+        """The status check handed over for this decision, or a new one"""
+        if getattr(self, "_reuse_status", False):
+            self._reuse_status = False
+            return self.last_playback
+        return self.check_playback_status()
 
     def play(self):
         url = self._device_url("play")
@@ -862,7 +911,7 @@ class SpotifyPlayer:
     def toggle_playback(self):
         # Refresh first: a phone may have paused, started or taken the session
         # since we last looked, and every decision below depends on that.
-        playback = self.check_playback_status()
+        playback = self._fresh_playback()
 
         if self.playing:
             self.pause_playback()
@@ -895,7 +944,7 @@ class SpotifyPlayer:
         caller can act on it. Returns False after reclaiming, in which case
         the press has been spent restarting our album instead.
         """
-        playback = self.check_playback_status()
+        playback = self._fresh_playback()
         if self.owns_playback(playback):
             return True
         logging.info(
