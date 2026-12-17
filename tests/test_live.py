@@ -1,6 +1,4 @@
-import json
 import os
-import sqlite3
 import subprocess
 import sys
 from unittest.mock import MagicMock, patch
@@ -17,21 +15,6 @@ def _payload(device="test_device", playing=True, context="spotify:album:A",
     return {"device": {"id": device}, "is_playing": playing,
             "context": {"uri": context} if context else None,
             "item": {"uri": item}}
-
-
-@pytest.fixture
-def cards(tmp_path):
-    database_url = str(tmp_path / "cards.db")
-    db = sqlite3.connect(database_url)
-    db.execute("CREATE TABLE music(rfid TEXT, source TEXT, location TEXT)")
-    db.executemany("INSERT INTO music VALUES (?, ?, ?)", [
-        ("album-card", "spotify", "spotify:album:A"),
-        ("series-card", "spotify_series", "spotify:playlist:P"),
-        ("local-card", "local", "Hasenkinder"),
-    ])
-    db.commit()
-    db.close()
-    return database_url
 
 
 # --- Spotify -----------------------------------------------------------------
@@ -72,13 +55,6 @@ def test_the_handed_on_status_is_used_only_once():
     check.assert_called_once()
 
 
-def test_spotify_playback_is_never_recognised_as_a_card(cards):
-    """Adoption is mpd only (main.adopt_playing_card has the reasons)"""
-    speaker = live.Speaker({"spotify": live.SpotifyLive()})
-    snap = live.Snapshot("playing", "spotify:album:A", "spotify")
-    assert speaker.card_for(cards, snap) is None
-
-
 def test_a_stale_hand_over_is_not_used():
     """A press on content that is no card never consumes its look"""
     import spotify
@@ -114,15 +90,6 @@ def _mpd(status, queue=()):
 def test_mpd_snapshot(status, state):
     with _mpd(status, ["Album/01.mp3"]):
         assert live.MpdLive().snapshot().state == state
-
-
-def test_a_local_card_is_recognised_only_by_its_whole_queue(cards):
-    mpd = live.MpdLive()
-    own = live.Snapshot("playing", ("Hasenkinder/01.mp3",
-                                    "Hasenkinder/02.mp3"))
-    mixed = live.Snapshot("playing", ("Library/x.mp3", "Hasenkinder/01.mp3"))
-    assert mpd.card_for(cards, own) == "local-card"
-    assert mpd.card_for(cards, mixed) is None
 
 
 def test_backend_asks_the_sources_the_box_has(monkeypatch):
@@ -198,7 +165,6 @@ def test_resuming_mpd_silences_spotify_first():
 def test_a_local_card_silences_spotify_before_playing():
     import subprocess
     from local import AudioPlayer
-    import local
     silenced = []
     with patch("local.before_play", lambda: silenced.append(True)), \
             patch("local.subprocess.run", return_value=subprocess.CompletedProcess(

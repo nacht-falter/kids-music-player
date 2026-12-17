@@ -4,8 +4,9 @@ A card's player only knows what it put on the speaker itself. Music also
 arrives in other ways: pushed from a phone (regular on the Spotify boxes),
 started from the command line, or left running in spotifyd or mpd across a
 restart of this program. This module answers "what is playing here" for the
-idle watchdog, for recognising a card that is already playing, and for the
-buttons, which control what plays rather than replacing it.
+idle watchdog and the status page, and for the buttons, which control what
+plays rather than replacing it. It never turns such playback into a card:
+only a scan or a play press loads one (TODO 43, 2026-12-18).
 
 A box can have both: create_player() plays local cards on a Spotify box too,
 and toem3 has run both since 2026-12-18. Speaker asks every source the box has
@@ -13,8 +14,6 @@ and sends each command to the one that answered.
 """
 import logging
 import shutil
-import sqlite3
-from contextlib import closing
 from dataclasses import dataclass
 
 import local
@@ -50,11 +49,7 @@ IDLE = Snapshot("idle")
 
 
 class SpotifyLive:
-    """This box's Spotify Connect device
-
-    No card_for(): Spotify playback is never adopted as a card without a scan
-    or press. See main.RFIDMusicPlayer.adopt_playing_card().
-    """
+    """This box's Spotify Connect device"""
 
     def snapshot(self, player=None):
         """Ask Spotify; through the player when there is one
@@ -102,9 +97,7 @@ class SpotifyLive:
 
 
 class MpdLive:
-    """mpd, on a box with no Spotify"""
-
-    SOURCES = ("local",)
+    """mpd, the player for local cards"""
 
     def snapshot(self, player=None):
         line = local.status_line(quiet=True)
@@ -124,18 +117,6 @@ class MpdLive:
     def owned_by(self, player, snap):
         return snap.here and local.queue_belongs_to(snap.context,
                                                     player.location)
-
-    def card_for(self, database_url, snap):
-        if not snap.here or not snap.context:
-            return None
-        for rfid, _, location in _cards(database_url, self.SOURCES):
-            if local.queue_belongs_to(snap.context, location):
-                return rfid
-        return None
-
-    def attach(self, player, snap):
-        player.check_playback_status()
-        player.playback_started = True
 
     def pause(self):
         return local.mpc("-q", "pause") is not None
@@ -190,14 +171,6 @@ class Speaker:
         return (player is not None and snap.source == self.source_of(player)
                 and self.sources[snap.source].owned_by(player, snap))
 
-    def card_for(self, database_url, snap):
-        """The card playing here, for a source that can recognise one"""
-        finder = getattr(self.sources.get(snap.source), "card_for", None)
-        return finder(database_url, snap) if snap.here and finder else None
-
-    def attach(self, player, snap):
-        self.sources[snap.source].attach(player, snap)
-
     def _command(self, snap, name):
         source = self.sources.get(snap.source)
         return bool(source) and getattr(source, name)()
@@ -240,20 +213,3 @@ def backend():
     if not sources or shutil.which("mpc"):
         sources["mpd"] = MpdLive()
     return Speaker(sources)
-
-
-def _cards(database_url, sources):
-    """(rfid, source, location) of every card of the given sources
-
-    Its own connection: this runs on the watchdog and button threads, and a
-    sqlite connection belongs to the thread that opened it.
-    """
-    marks = ",".join("?" * len(sources))
-    try:
-        with closing(sqlite3.connect(database_url)) as db:
-            return db.execute(
-                "SELECT rfid, source, location FROM music WHERE source IN (%s)"
-                % marks, sources).fetchall()
-    except sqlite3.Error as e:
-        logging.warning("Could not read the cards: %s", e)
-        return []

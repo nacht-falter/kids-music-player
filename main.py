@@ -4,7 +4,6 @@ import sqlite3
 import sys
 import threading
 import time
-from contextlib import closing
 
 from dotenv import load_dotenv
 
@@ -280,23 +279,24 @@ class RFIDMusicPlayer:
                 # takes the session, our position is no longer visible.
                 player.refresh_playback_state()
 
-        live_backend = self.live_backend()
+        speaker = self.live_backend()
         if player:
             # check_playback_status(), which the refresh just ran, sets
             # `playing` only when this device is the active one - so this
-            # covers a scanned card and anything pushed to us alike.
-            playing = player.playing
-            snap = live_backend.seen_by(player)
+            # covers a scanned card and anything pushed to us alike. The
+            # speaker adds the box's other source: a paused local card must
+            # not make Spotify pushed from a phone count as idle, nor the
+            # reverse. seen_by() reuses the refresh, at no extra request.
+            playing = player.playing or speaker.seen_by(player).playing
         else:
             # No card loaded: ask the speaker itself, or music pushed from a
             # phone, or left running across a restart of this program, would
             # count as idle and the box would switch off mid-album (toem3,
             # 2026-12-17). Costs one request per interval on Spotify boxes,
-            # and only while no card is loaded.
-            snap = live_backend.snapshot()
-            playing = snap.playing
-
-        self.adopt_playing_card(snap)
+            # and only while no card is loaded. A card playing like this
+            # stays foreign content until a scan or press loads it - see
+            # TODO 43 on why nothing adopts it.
+            playing = speaker.snapshot().playing
 
         self.box_playing = playing
         now = time.monotonic()
@@ -314,56 +314,6 @@ class RFIDMusicPlayer:
                 # local card must silence Spotify before it starts.
                 local.before_play = self.live.silence_spotify
         return self.live
-
-    def adopt_playing_card(self, snap):
-        """Load the local card whose music is already playing here (TODO 43)
-
-        A restart of this program under running mpd playback leaves the
-        speaker playing a card with no player for it. Loading it - without
-        touching the music - lets its position be saved and the buttons treat
-        it as that card. Content that is no card is left alone; the buttons
-        control it directly. True if it adopted.
-
-        mpd only. Adopting Spotify playback was built and removed on
-        2026-12-18:
-        - Its first position reading has nothing to be checked against, so
-          a clock-jump position that lands inside the track would be saved
-          over the card's good one (the poison of item 25 is consistent
-          across readings, so waiting for a second one does not help).
-        - create_player() falls back to transfer_playback() when the device
-          is not ready, so a phone taking the session between the look and
-          the build would have had it pulled away by a background thread.
-        - Little was gained: a scan or play press already picks up a playing
-          card (create_player's is_ready(), toggle_playback's third branch).
-        """
-        if not snap.here or snap.source != "mpd":
-            return False
-        backend = self.live_backend()
-        with self.player_lock:
-            current = self.player
-            if current and backend.owned_by(current, snap):
-                return False
-            rfid = backend.card_for(self.database_url, snap)
-            if not rfid or (current and current.rfid == rfid):
-                return False
-            try:
-                with closing(sqlite3.connect(self.database_url)) as db:
-                    music_data = utils.get_music_data(db, rfid)
-                    player = (utils.create_player(music_data, retries=1)
-                              if music_data else None)
-                    if not player:
-                        return False
-                    backend.attach(player, snap)
-                    self.player = player
-                    utils.save_last_played(db, rfid)
-            except Exception:
-                # Never let this take the watchdog down: without it the box
-                # no longer switches itself off.
-                logging.exception("Could not adopt the playing card %s", rfid)
-                return False
-        logging.info("Card %s was already playing here; now following it",
-                     rfid)
-        return True
 
     def record_play_time(self, elapsed):
         """Count the interval since the last check as played
