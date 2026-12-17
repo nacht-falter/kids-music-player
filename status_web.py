@@ -512,11 +512,15 @@ def player_rows(app):
         with app.activity_lock:
             idle_for = time.monotonic() - app.last_activity
         left = max(0, app.idle_time - idle_for)
+        # The watchdog resets the timer on every playback check, so the time
+        # left only ever wobbles between idle_time and 30 s less - shown as a
+        # countdown it read "29 min" for a whole album. With a card loaded,
+        # player.playing is the freshest answer (a button press updates it at
+        # once). Without one, box_playing is the watchdog's own check, which
+        # also sees music pushed from a phone or left running across a player
+        # restart.
         player = app.player
-        if player and player.playing:
-            # The watchdog resets the timer on every playback check, so the
-            # time left only ever wobbles between idle_time and 30 s less -
-            # shown as a countdown it read "29 min" for a whole album.
+        if (player.playing if player else app.box_playing):
             when = "%s after playback ends" % format_duration(app.idle_time)
         else:
             when = "in %s" % format_duration(left)

@@ -327,3 +327,32 @@ def test_setup_without_a_reader_does_not_wait_for_it(app, caplog):
     sleep.assert_not_called()
     assert app.rfid_reader is None
     assert "Card reader not found" in caplog.text
+
+
+def test_local_only_music_without_a_card_counts_as_activity(app, monkeypatch):
+    """toem3, 2026-12-17: a player restart left mpd playing and no card
+    loaded, and the watchdog asked only Spotify - so it would have switched
+    the box off mid-album."""
+    for key in ("SPOTIFY_USERCREDS", "SPOTIFY_REFRESH_TOKEN", "SPOTIFY_DEVICE_ID"):
+        monkeypatch.delenv(key, raising=False)
+    app.player = None
+    app.last_activity = 0
+
+    with patch("main.local.mpd_is_playing", return_value=True), \
+            patch("main.spotify.device_is_playing") as spotify_probe:
+        app.record_playback_activity()
+
+    spotify_probe.assert_not_called()
+    assert app.last_activity > 0
+    assert app.box_playing is True
+
+
+def test_spotify_boxes_do_not_ask_mpd(app):
+    """They play no local files and may not have mpd installed at all"""
+    app.player = None
+    with patch("main.local.mpd_is_playing") as mpd_probe, \
+            patch("main.spotify.device_is_playing", return_value=False):
+        app.record_playback_activity()
+
+    mpd_probe.assert_not_called()
+    assert app.box_playing is False

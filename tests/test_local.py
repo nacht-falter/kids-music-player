@@ -207,3 +207,14 @@ def test_a_finished_album_is_saved_to_start_over(fake_mpc, music_db):
     AudioPlayer("rfid1", '{"track": "12", "position": "98%"}',
                 "Album").save_playback_state()
     assert music_db() == {"track": 1, "position": "0%"}
+
+
+@pytest.mark.parametrize("output, expected", [
+    ("Album - Track\n[playing] #12/23   3:46/7:59 (47%)\nvolume: 84%\n", True),
+    ("Album - Track\n[paused]  #12/23   3:46/7:59 (47%)\nvolume: 84%\n", False),
+    ("volume: 84%   repeat: off\n", False),  # stopped
+    (None, False),                              # mpd unreachable
+])
+def test_mpd_is_playing(output, expected):
+    with patch("local.mpc", return_value=output):
+        assert local.mpd_is_playing() is expected

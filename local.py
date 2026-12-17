@@ -35,6 +35,18 @@ def status_line():
     return lines[1] if len(lines) > 1 else None
 
 
+def mpd_is_playing():
+    """Whether mpd is playing anything, card or not
+
+    For the idle watchdog when no card is loaded: a player restart leaves mpd
+    playing with nothing in this process to ask, and the box used to switch
+    off mid-album (toem3, 2026-12-17). Paused, stopped or mpd unreachable all
+    count as not playing, as with spotify.device_is_playing().
+    """
+    line = status_line()
+    return bool(line) and line.startswith("[playing]")
+
+
 class AudioPlayer:
     # See SpotifyPlayer.RESTART_THRESHOLD_MS.
     RESTART_THRESHOLD_SECONDS = 3

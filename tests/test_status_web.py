@@ -50,6 +50,7 @@ def app(tmp_path):
         rfid_reader=object(),
         button_handler=object(),
         player=None,
+        box_playing=False,
         get_player=lambda: None,
         reset_last_activity=lambda: None,
     )
@@ -421,3 +422,12 @@ def test_idle_timeout_counts_down_when_paused(app, monkeypatch):
     monkeypatch.setattr(status_web.time, "monotonic", lambda: 600.0)
     note = value_of(status_web.player_rows(app), "Idle timeout")
     assert note == "off in 20 min"
+
+
+def test_idle_timeout_sees_music_with_no_card_loaded(app, monkeypatch):
+    """toem3, 2026-12-17: mpd kept playing across a player restart"""
+    monkeypatch.delenv("DEVELOPMENT", raising=False)
+    app.player = None
+    app.box_playing = True
+    note = value_of(status_web.player_rows(app), "Idle timeout")
+    assert note == "off 30 min after playback ends"

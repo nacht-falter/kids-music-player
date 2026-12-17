@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 
 import buttons
 import db_setup
+import local
 import spotify
 import status_web
 import utils
@@ -47,6 +48,10 @@ class RFIDMusicPlayer:
         self.player_lock = threading.Lock()
         self.last_activity = time.monotonic()
         self.last_play_check = None
+        # The watchdog's last answer to "is this box playing anything",
+        # whoever started it. The status page reads it, so the page and the
+        # idle shutdown cannot disagree.
+        self.box_playing = False
         self.activity_lock = threading.Lock()
         self.sync_done = threading.Event()
         self.db = None
@@ -268,12 +273,18 @@ class RFIDMusicPlayer:
             # `playing` only when this device is the active one - so this
             # covers a scanned card and anything pushed to us alike.
             playing = player.playing
-        else:
+        elif utils.spotify_configured():
             # No card scanned since boot, so no player to ask. Check the device
             # directly, or audio streamed to the speaker would be ignored.
             # Costs one request per interval, and only while idle and cardless.
             playing = spotify.device_is_playing()
+        else:
+            # Local-only: mpd outlives this process, so a restart can leave it
+            # playing with no player loaded. Not asked on Spotify boxes, which
+            # play no local files and may not have mpd at all.
+            playing = local.mpd_is_playing()
 
+        self.box_playing = playing
         now = time.monotonic()
         if playing:
             self.reset_last_activity()
