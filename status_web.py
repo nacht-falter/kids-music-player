@@ -469,9 +469,10 @@ def playback_rows(app, snap):
 
     spotify_on = utils.spotify_configured()
     if spotify_on:
-        # pgrep rather than systemctl: spotifyd is a *user* unit, so
-        # `systemctl --user` answers only for the user that asks, and the
-        # player may well be running as root.
+        # pgrep rather than systemctl: spotifyd is a system unit on toem and
+        # toem2 (since 2026-08/11) but was a *user* unit before, and a box
+        # may still run it that way. pgrep answers for either scope, whereas
+        # `systemctl --user` only sees the asking user's own units.
         running = bool(sh("pgrep -x spotifyd | head -1"))
         rows.append(("Spotify service (spotifyd)", "running" if running
                      else "not running", OK if running else BAD))
