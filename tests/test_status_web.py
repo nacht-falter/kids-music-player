@@ -412,8 +412,7 @@ def test_idle_timeout_is_not_shown_as_a_countdown_while_playing(app, monkeypatch
     monkeypatch.delenv("DEVELOPMENT", raising=False)
     app.player = SimpleNamespace(playing=True)
     note = value_of(status_web.player_rows(app), "Idle timeout")
-    assert note.startswith("not counting down while playing")
-    assert "30 min after it stops" in note
+    assert note == "off 30 min after playback ends"
 
 
 def test_idle_timeout_counts_down_when_paused(app, monkeypatch):
@@ -421,4 +420,4 @@ def test_idle_timeout_counts_down_when_paused(app, monkeypatch):
     app.player = SimpleNamespace(playing=False)
     monkeypatch.setattr(status_web.time, "monotonic", lambda: 600.0)
     note = value_of(status_web.player_rows(app), "Idle timeout")
-    assert note == "in 20 min the device switches itself off"
+    assert note == "off in 20 min"
