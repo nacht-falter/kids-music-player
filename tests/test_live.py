@@ -143,7 +143,99 @@ def test_a_local_card_is_recognised_only_by_its_whole_queue(cards):
     assert mpd.card_for(cards, mixed) is None
 
 
-def test_backend_follows_the_spotify_configuration(monkeypatch):
-    assert isinstance(live.backend(), live.SpotifyLive)
+def test_backend_asks_the_sources_the_box_has(monkeypatch):
+    with patch("live.shutil.which", return_value=None):
+        assert list(live.backend().sources) == ["spotify"]
+    with patch("live.shutil.which", return_value="/usr/bin/mpc"):
+        assert list(live.backend().sources) == ["spotify", "mpd"]
     monkeypatch.delenv("SPOTIFY_DEVICE_ID")
-    assert isinstance(live.backend(), live.MpdLive)
+    with patch("live.shutil.which", return_value=None):
+        assert list(live.backend().sources) == ["mpd"]   # say so, loudly
+
+
+# --- a box with both (toem3 since 2026-12-18) ----------------------------------
+
+class _Source:
+    def __init__(self, snap):
+        self.snap, self.commands = snap, []
+
+    def snapshot(self, player=None):
+        return self.snap
+
+    def seen_by(self, player):
+        return self.snap
+
+    def pause(self):
+        self.commands.append("pause")
+        return True
+
+    resume = next = previous = pause
+
+
+def _speaker(spotify_snap, mpd_snap):
+    return live.Speaker({"spotify": _Source(spotify_snap),
+                         "mpd": _Source(mpd_snap)})
+
+
+def test_the_playing_source_wins():
+    paused = live.Snapshot("paused", "spotify:album:A", "spotify")
+    playing = live.Snapshot("playing", ("x/1.mp3",), "mpd")
+    assert _speaker(paused, playing).snapshot() == playing
+
+
+def test_a_paused_source_beats_an_idle_one():
+    paused = live.Snapshot("paused", ("x/1.mp3",), "mpd")
+    assert _speaker(live.IDLE, paused).snapshot() == paused
+
+
+def test_commands_go_to_the_source_that_answered():
+    phone = live.Snapshot("playing", "spotify:show:p", "spotify")
+    speaker = _speaker(phone, live.IDLE)
+    speaker.pause(phone)
+    assert speaker.sources["spotify"].commands == ["pause"]
+    assert speaker.sources["mpd"].commands == []
+
+
+def test_a_local_player_never_owns_spotify_playback():
+    from local import AudioPlayer
+    player = AudioPlayer("r", None, "Album")
+    speaker = _speaker(live.IDLE, live.IDLE)
+    snap = live.Snapshot("playing", "spotify:album:A", "spotify")
+    assert speaker.owned_by(player, snap) is False
+
+
+def test_resuming_mpd_silences_spotify_first():
+    phone = live.Snapshot("playing", "spotify:show:p", "spotify")
+    queue = live.Snapshot("paused", ("x/1.mp3",), "mpd")
+    speaker = _speaker(phone, queue)
+    speaker.resume(queue)
+    assert speaker.sources["spotify"].commands == ["pause"]
+    assert speaker.sources["mpd"].commands == ["pause"]   # i.e. resume
+
+
+def test_a_local_card_silences_spotify_before_playing():
+    import subprocess
+    from local import AudioPlayer
+    import local
+    silenced = []
+    with patch("local.before_play", lambda: silenced.append(True)), \
+            patch("local.subprocess.run", return_value=subprocess.CompletedProcess(
+                [], 0, "", "")):
+        AudioPlayer("r", None, "Album").play()
+    assert silenced == [True]
+
+
+def test_a_failing_silence_never_stops_the_card():
+    import subprocess
+    from local import AudioPlayer
+
+    def boom():
+        raise RuntimeError("spotify down")
+
+    calls = []
+    with patch("local.before_play", boom), \
+            patch("local.subprocess.run", side_effect=lambda argv, **kw: (
+                calls.append(argv[1:]),
+                subprocess.CompletedProcess(argv, 0, "", ""))[1]):
+        AudioPlayer("r", None, "Album").play()
+    assert ["-q", "add", "Album"] in calls

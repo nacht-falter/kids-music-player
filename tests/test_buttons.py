@@ -26,7 +26,7 @@ class FakeLive:
         return self.owned
 
     def _command(name):
-        def run(self):
+        def run(self, snap):
             self.commands.append(name)
             return self.ok
         return run
@@ -355,7 +355,7 @@ class TestTogglingALocalPlayer:
             yield Mpd
 
     def _press(self, handler, player, action="toggle_playback"):
-        handler.live = live.MpdLive()
+        handler.live = live.Speaker({"mpd": live.MpdLive()})
         handler.get_player = MagicMock(return_value=player)
         with patch("buttons.utils"), patch("buttons.led", None):
             handler.handle_action(action)

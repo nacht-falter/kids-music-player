@@ -4,7 +4,7 @@ import re
 import subprocess
 
 
-def mpc(*args, timeout=5):
+def mpc(*args, timeout=5, quiet=False):
     """Run one mpc command, returning its stdout, or None if it failed
 
     An argument list, never a shell string: card locations are folder names
@@ -16,23 +16,41 @@ def mpc(*args, timeout=5):
         result = subprocess.run(["mpc", *args], capture_output=True,
                                 text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
-        logging.error("mpc %s failed: %s", " ".join(args), e)
+        logging.log(logging.DEBUG if quiet else logging.ERROR,
+                    "mpc %s failed: %s", " ".join(args), e)
         return None
     if result.returncode != 0:
-        logging.error("mpc %s failed: %s", " ".join(args),
-                      result.stderr.strip() or "exit %d" % result.returncode)
+        logging.log(logging.DEBUG if quiet else logging.ERROR,
+                    "mpc %s failed: %s", " ".join(args),
+                    result.stderr.strip() or "exit %d" % result.returncode)
         return None
     return result.stdout
 
 
-def status_line():
+def status_line(quiet=False):
     """The "[playing] #3/12   0:07/3:21 (3%)" line, or None when stopped
 
     `mpc status` prints three lines while a track is loaded and only the
     "volume: ..." line once playback has stopped, e.g. at the end of an album.
     """
-    lines = (mpc("status") or "").splitlines()
+    lines = (mpc("status", quiet=quiet) or "").splitlines()
     return lines[1] if len(lines) > 1 else None
+
+
+# Called before mpd starts playing a card, to silence another source first.
+# Set by main on a box that also plays Spotify, whose output ALSA would
+# otherwise mix with ours (live.Speaker.silence_spotify). Never allowed to
+# stop the card from playing.
+before_play = None
+
+
+def _silence_others():
+    if before_play is None:
+        return
+    try:
+        before_play()
+    except Exception:
+        logging.exception("Could not silence the other source")
 
 
 def queue_files():
@@ -84,6 +102,7 @@ class AudioPlayer:
 
     def play(self):
         logging.info("Playing: %s", self.location)
+        _silence_others()
         if (mpc("-q", "clear") is None
                 or mpc("-q", "add", self.location) is None):
             # Usually a location that is not in mpd's library: a typo at
@@ -134,6 +153,7 @@ class AudioPlayer:
             mpc("-q", "pause")
             self.playing = False
         else:
+            _silence_others()
             mpc("-q", "play")
             self.playing = True
         self.playback_started = True

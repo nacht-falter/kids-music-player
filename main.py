@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 import buttons
 import db_setup
 import live
+import local
 import spotify
 import status_web
 import utils
@@ -179,6 +180,13 @@ class RFIDMusicPlayer:
         except (RuntimeError, FileNotFoundError) as e:
             logging.warning("Input handler setup failed: %s", e)
 
+        # Built here, before the first card or press, so a local card already
+        # silences Spotify on a box with both; the buttons share it.
+        speaker = self.live_backend()
+        logging.info("Sources: %s", ", ".join(speaker.sources))
+        if self.button_handler:
+            self.button_handler.live = speaker
+
         # One look only: if the reader is not there yet, next_card() keeps
         # looking, so nothing else has to wait for it.
         if not self.connect_reader():
@@ -301,6 +309,10 @@ class RFIDMusicPlayer:
     def live_backend(self):
         if self.live is None:
             self.live = live.backend()
+            if len(self.live.sources) > 1:
+                # Both reach the speaker through ALSA, which mixes them, so a
+                # local card must silence Spotify before it starts.
+                local.before_play = self.live.silence_spotify
         return self.live
 
     def adopt_playing_card(self, snap):

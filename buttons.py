@@ -237,13 +237,14 @@ class PlayerActionHandler:
             if foreign and foreign.playing:
                 logging.info("Pausing playback that is not a card's.")
                 utils.play_sound("toggle_playback")
-                if self._live().pause():
-                    self._paused_foreign = foreign.context
+                if self._live().pause(foreign):
+                    self._paused_foreign = (foreign.source, foreign.context)
                 return
-            if foreign and foreign.context == self._paused_foreign:
+            if foreign and (foreign.source,
+                            foreign.context) == self._paused_foreign:
                 logging.info("Resuming playback that is not a card's.")
                 utils.play_sound("toggle_playback")
-                self._live().resume()
+                self._live().resume(foreign)
                 self._paused_foreign = None
                 return
             # Paused foreign content this handler did not pause - from before
@@ -268,10 +269,11 @@ class PlayerActionHandler:
     def _handle_next_track(self):
         with self.player_lock:
             player = self.get_player()
-            if self._foreign_snapshot(player):
+            foreign = self._foreign_snapshot(player)
+            if foreign:
                 logging.info("Next track on playback that is not a card's.")
                 utils.play_sound("next_track")
-                self._live().next()
+                self._live().next(foreign)
                 return
             if player:
                 logging.info("Next track action triggered.")
@@ -285,10 +287,11 @@ class PlayerActionHandler:
     def _handle_previous_track(self):
         with self.player_lock:
             player = self.get_player()
-            if self._foreign_snapshot(player):
+            foreign = self._foreign_snapshot(player)
+            if foreign:
                 logging.info("Previous track on playback that is not a card's.")
                 utils.play_sound("previous_track")
-                self._live().previous()
+                self._live().previous(foreign)
                 return
             if player:
                 logging.info("Previous track action triggered.")

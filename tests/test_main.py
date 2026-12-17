@@ -14,7 +14,8 @@ from main import RFIDMusicPlayer
 
 def _speaker(snap, card=None, owned=False):
     """A live backend reporting `snap`, recognising `card` if given"""
-    speaker = MagicMock(spec=live.SpotifyLive)
+    speaker = MagicMock(spec=live.Speaker)
+    speaker.sources = {"spotify": MagicMock()}
     speaker.snapshot.return_value = snap
     speaker.seen_by.return_value = snap
     speaker.card_for.return_value = card

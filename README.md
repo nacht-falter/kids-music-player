@@ -464,6 +464,15 @@ python status_web.py
 - Connect speakers/headphones to Pi's audio output
 - Optional: Wire GPIO buttons/LEDs as per your hardware configuration
 
+### A box with both Spotify and local files
+
+ALSA mixes Spotify and mpd on the same output, so on a box that has both, the
+newest source wins and the other pauses. A local card pauses Spotify before it
+starts; this is done by the player and needs no setup. For the other direction,
+install `config/librespot-event.sh` as librespot's `--onevent` program (with
+raspotify: `LIBRESPOT_ONEVENT` in `/etc/raspotify/conf`). It pauses mpd as soon
+as Spotify starts playing, including when the music is pushed from a phone.
+
 ### What the buttons act on
 
 The buttons act on whatever is audible on the box, not only on a scanned card. A
