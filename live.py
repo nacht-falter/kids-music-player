@@ -159,7 +159,21 @@ class Speaker:
         return next((snap for snap in snaps if snap.here), IDLE)
 
     def snapshot(self, player=None):
+        """One answer: the playing source, else the first paused, else idle
+
+        Enough for "is anything playing". Not for deciding what a press acts
+        on: with two sources paused, "the first" is just list order - on
+        toem3 a play press found Spotify's paused playlist ahead of the mpd
+        queue it had itself paused, and started the card (2026-12-18). Use
+        snapshots() for that.
+        """
         return self._ask(player, lambda source, p: source.snapshot(p))
+
+    def snapshots(self, player=None):
+        """Every source's own answer, in the order the sources are listed"""
+        own = self.source_of(player)
+        return [source.snapshot(player if name == own else None)
+                for name, source in self.sources.items()]
 
     def seen_by(self, player):
         """After the player's own refresh, at no extra Spotify request"""

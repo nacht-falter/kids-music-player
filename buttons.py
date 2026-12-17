@@ -215,20 +215,29 @@ class PlayerActionHandler:
         return self.live
 
     def _foreign_snapshot(self, player):
-        """What plays here if it is not the loaded card's, else None (TODO 43)
+        """The playback a press acts on instead of the card, or None (TODO 43)
 
         Buttons control what is audible on this box, whoever started it: a
-        phone's podcast is paused or skipped, not replaced by a card. Only a
-        silent box - nothing here, or the session moved to another speaker -
-        falls through to the card, which then reclaims the speaker.
+        phone's podcast is paused or skipped, not replaced by a card. Paused
+        playback counts only if this handler paused it, so play resumes it;
+        any other paused playback - left over from a phone, or from before a
+        reboot - is not ours to continue, and the press goes to the card.
+        None: the card decides (its own playback, or a silent box).
+
+        Each source is looked at separately: with two of them paused, a single
+        "what is here" answer picked whichever came first (2026-12-18).
         """
         backend = self._live()
-        snap = backend.snapshot(player)
-        if not snap.here:
-            return None
-        if player and backend.owned_by(player, snap):
-            return None
-        return snap
+        snaps = backend.snapshots(player)
+        for snap in snaps:
+            if snap.playing:
+                if player and backend.owned_by(player, snap):
+                    return None
+                return snap
+        for snap in snaps:
+            if snap.here and (snap.source, snap.context) == self._paused_foreign:
+                return snap
+        return None
 
     def _handle_toggle_playback(self):
         with self.player_lock:
@@ -240,15 +249,15 @@ class PlayerActionHandler:
                 if self._live().pause(foreign):
                     self._paused_foreign = (foreign.source, foreign.context)
                 return
-            if foreign and (foreign.source,
-                            foreign.context) == self._paused_foreign:
+            if foreign:
+                # Paused, and by this handler - see _foreign_snapshot().
                 logging.info("Resuming playback that is not a card's.")
                 utils.play_sound("toggle_playback")
                 self._live().resume(foreign)
                 self._paused_foreign = None
                 return
-            # Paused foreign content this handler did not pause - from before
-            # a reboot, say - is not resumed: after a reboot only a card is.
+            # Nothing of ours to resume: the card decides, and anything this
+            # handler paused earlier is no longer the thing play resumes.
             self._paused_foreign = None
             if player:
                 logging.info("Toggle playback action triggered.")

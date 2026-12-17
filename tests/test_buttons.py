@@ -22,6 +22,9 @@ class FakeLive:
     def snapshot(self, player=None):
         return self.snap
 
+    def snapshots(self, player=None):
+        return [self.snap]
+
     def owned_by(self, player, snap):
         return self.owned
 
@@ -1046,4 +1049,60 @@ class TestPlaybackThatIsNotACard:
         player = MagicMock()
         self._press(handler, "next_track", live.IDLE, player)
         assert handler.live.commands == []
+        player.next_track.assert_called_once()
+
+
+class TestTwoSourcesBothPaused:
+    """toem3, 2026-12-18: Spotify paused at the end of a playlist, mpd paused
+    by a press. The next play press found Spotify first and started the card."""
+
+    class Source:
+        def __init__(self, snap):
+            self.snap, self.commands = snap, []
+
+        def snapshot(self, player=None):
+            return self.snap
+
+        def owned_by(self, player, snap):
+            return False
+
+        def _command(name):
+            def run(self):
+                self.commands.append(name)
+                return True
+            return run
+
+        pause, resume = _command("pause"), _command("resume")
+        next, previous = _command("next"), _command("previous")
+
+    QUEUE = ("Library/a.mp3", "Library/b.mp3")
+
+    def _speaker(self, spotify_state, mpd_state):
+        spotify = self.Source(live.Snapshot(spotify_state, "spotify:playlist:P",
+                                            "spotify"))
+        mpd = self.Source(live.Snapshot(mpd_state, self.QUEUE, "mpd"))
+        return live.Speaker({"spotify": spotify, "mpd": mpd}), spotify, mpd
+
+    def _press(self, handler, action, player=None):
+        handler.get_player = MagicMock(return_value=player)
+        with patch("buttons.utils") as mock_utils, patch("buttons.led", None):
+            handler.handle_action(action)
+        return mock_utils
+
+    def test_play_resumes_what_this_box_paused(self, handler):
+        handler.live, spotify, mpd = self._speaker("paused", "playing")
+        self._press(handler, "toggle_playback")          # pauses mpd
+        handler.live, spotify, mpd = self._speaker("paused", "paused")
+
+        mock_utils = self._press(handler, "toggle_playback")
+
+        assert mpd.commands == ["resume"]
+        assert spotify.commands == []
+        mock_utils.create_player.assert_not_called()
+
+    def test_next_on_a_leftover_paused_session_goes_to_the_card(self, handler):
+        handler.live, spotify, mpd = self._speaker("paused", "idle")
+        player = MagicMock()
+        self._press(handler, "next_track", player)
+        assert spotify.commands == []
         player.next_track.assert_called_once()
