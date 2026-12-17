@@ -316,15 +316,27 @@ class RFIDMusicPlayer:
         return self.live
 
     def adopt_playing_card(self, snap):
-        """Load the card whose music is already playing here (TODO 43)
+        """Load the local card whose music is already playing here (TODO 43)
 
-        A restart of this program under running music, or a card's album
-        pushed from a phone, leaves the speaker playing a card with no player
-        for it. Loading it - without touching the music - lets its position be
-        saved and the buttons treat it as that card. Content that is no card
-        is left alone; the buttons control it directly. True if it adopted.
+        A restart of this program under running mpd playback leaves the
+        speaker playing a card with no player for it. Loading it - without
+        touching the music - lets its position be saved and the buttons treat
+        it as that card. Content that is no card is left alone; the buttons
+        control it directly. True if it adopted.
+
+        mpd only. Adopting Spotify playback was built and removed on
+        2026-12-18:
+        - Its first position reading has nothing to be checked against, so
+          a clock-jump position that lands inside the track would be saved
+          over the card's good one (the poison of item 25 is consistent
+          across readings, so waiting for a second one does not help).
+        - create_player() falls back to transfer_playback() when the device
+          is not ready, so a phone taking the session between the look and
+          the build would have had it pulled away by a background thread.
+        - Little was gained: a scan or play press already picks up a playing
+          card (create_player's is_ready(), toggle_playback's third branch).
         """
-        if not snap.here:
+        if not snap.here or snap.source != "mpd":
             return False
         backend = self.live_backend()
         with self.player_lock:

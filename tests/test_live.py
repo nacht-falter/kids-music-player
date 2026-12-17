@@ -72,41 +72,23 @@ def test_the_handed_on_status_is_used_only_once():
     check.assert_called_once()
 
 
-def test_an_album_card_is_recognised(cards):
-    snap = live.Snapshot("playing", "spotify:album:A")
-    assert live.SpotifyLive().card_for(cards, snap) == "album-card"
+def test_spotify_playback_is_never_recognised_as_a_card(cards):
+    """Adoption is mpd only (main.adopt_playing_card has the reasons)"""
+    speaker = live.Speaker({"spotify": live.SpotifyLive()})
+    snap = live.Snapshot("playing", "spotify:album:A", "spotify")
+    assert speaker.card_for(cards, snap) is None
 
 
-def test_a_series_card_is_recognised_by_any_of_its_episodes(cards):
-    snap = live.Snapshot("paused", "spotify:album:E2")
-    cache = {"episodes": [{"uri": "spotify:album:E1"},
-                          {"uri": "spotify:album:E2"}]}
-    with patch("live.utils.read_series_cache", return_value=cache):
-        assert live.SpotifyLive().card_for(cards, snap) == "series-card"
-
-
-def test_a_podcast_is_no_card(cards):
-    snap = live.Snapshot("playing", "spotify:show:podcast")
-    with patch("live.utils.read_series_cache", return_value=None):
-        assert live.SpotifyLive().card_for(cards, snap) is None
-
-
-def test_attaching_a_series_follows_the_playing_episode():
-    player = MagicMock(is_series=True, episode_index=0,
-                       episodes=[{"uri": "spotify:album:E1"},
-                                 {"uri": "spotify:album:E2"}])
-    live.SpotifyLive().attach(player,
-                              live.Snapshot("playing", "spotify:album:E2"))
-    assert player.episode_index == 1
-    assert player.playback_started is True
-
-
-def test_attaching_a_paused_album_does_not_claim_it_is_loaded():
-    """spotifyd may have lost it; the next press must name the context"""
-    player = MagicMock(is_series=False)
-    live.SpotifyLive().attach(player,
-                              live.Snapshot("paused", "spotify:album:A"))
-    assert player.playback_started is False
+def test_a_stale_hand_over_is_not_used():
+    """A press on content that is no card never consumes its look"""
+    import spotify
+    player = spotify.SpotifyPlayer("r", None, "spotify:album:A")
+    player.last_playback = _payload()
+    player.last_playback_at = 0.0          # long ago
+    player.reuse_status_once()
+    with patch.object(player, "check_playback_status") as check:
+        player._fresh_playback()
+    check.assert_called_once()
 
 
 # --- mpd -----------------------------------------------------------------------

@@ -50,9 +50,11 @@ IDLE = Snapshot("idle")
 
 
 class SpotifyLive:
-    """This box's Spotify Connect device"""
+    """This box's Spotify Connect device
 
-    SOURCES = ("spotify", "spotify_series")
+    No card_for(): Spotify playback is never adopted as a card without a scan
+    or press. See main.RFIDMusicPlayer.adopt_playing_card().
+    """
 
     def snapshot(self, player=None):
         """Ask Spotify; through the player when there is one
@@ -85,34 +87,6 @@ class SpotifyLive:
 
     def owned_by(self, player, snap):
         return snap.here and snap.context in player._owned_contexts()
-
-    def card_for(self, database_url, snap):
-        """The card whose album (or series episode) is playing, or None"""
-        if not snap.here or not snap.context:
-            return None
-        for rfid, source, location in _cards(database_url, self.SOURCES):
-            if source == "spotify" and location == snap.context:
-                return rfid
-            if source == "spotify_series":
-                cached = utils.read_series_cache(location.split(":")[-1]) or {}
-                if any(e.get("uri") == snap.context
-                       for e in cached.get("episodes", [])):
-                    return rfid
-        return None
-
-    def attach(self, player, snap):
-        """Make a freshly built player take over playback already running"""
-        if getattr(player, "is_series", False):
-            for index, episode in enumerate(player.episodes):
-                if episode.get("uri") == snap.context:
-                    player.episode_index = index
-                    break
-        player.check_playback_status()  # also takes the live position
-        # Only while it plays do we know spotifyd has the context attached. A
-        # paused one may be the account's memory of a session spotifyd lost
-        # in a restart, and toggle_playback() must then name the context
-        # rather than ask to continue it - see its third branch.
-        player.playback_started = snap.playing
 
     def pause(self):
         return spotify.device_command("put", "pause")
@@ -217,9 +191,9 @@ class Speaker:
                 and self.sources[snap.source].owned_by(player, snap))
 
     def card_for(self, database_url, snap):
-        if not snap.here:
-            return None
-        return self.sources[snap.source].card_for(database_url, snap)
+        """The card playing here, for a source that can recognise one"""
+        finder = getattr(self.sources.get(snap.source), "card_for", None)
+        return finder(database_url, snap) if snap.here and finder else None
 
     def attach(self, player, snap):
         self.sources[snap.source].attach(player, snap)

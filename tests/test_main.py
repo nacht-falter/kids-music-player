@@ -346,10 +346,13 @@ def test_setup_without_a_reader_does_not_wait_for_it(app, caplog):
 
 # --- recognising a card that is already playing (TODO 43, step 2) ------------
 
-def test_a_card_left_playing_across_a_restart_is_adopted(app):
+QUEUE = ("Album/01.mp3", "Album/02.mp3")
+
+
+def test_a_local_card_left_playing_across_a_restart_is_adopted(app):
     """Its position gets saved and the buttons treat it as that card again"""
     app.player = None
-    snap = live.Snapshot("playing", "spotify:album:A")
+    snap = live.Snapshot("playing", QUEUE, "mpd")
     app.live = _speaker(snap, card="card-A")
     new_player = MagicMock(rfid="card-A")
 
@@ -364,9 +367,23 @@ def test_a_card_left_playing_across_a_restart_is_adopted(app):
     new_player.play.assert_not_called()      # the music is not touched
 
 
+def test_spotify_playback_is_never_adopted(app):
+    """An unanchored first position could be clock-jump poison, and building
+    a Spotify player can pull a phone's session (2026-12-18)"""
+    app.player = None
+    app.live = _speaker(live.Snapshot("playing", "spotify:album:A", "spotify"),
+                        card="card-A")
+
+    with patch("main.utils") as mock_utils:
+        app.record_playback_activity()
+
+    mock_utils.create_player.assert_not_called()
+    assert app.player is None
+
+
 def test_content_that_is_no_card_is_not_adopted(app):
     app.player = None
-    app.live = _speaker(live.Snapshot("playing", "spotify:show:podcast"))
+    app.live = _speaker(live.Snapshot("playing", ("Library/x.mp3",), "mpd"))
 
     with patch("main.utils") as mock_utils:
         app.record_playback_activity()
@@ -378,7 +395,7 @@ def test_content_that_is_no_card_is_not_adopted(app):
 def test_the_loaded_cards_own_playback_is_left_alone(app):
     player = MagicMock(rfid="card-A", playing=True)
     app.player = player
-    app.live = _speaker(live.Snapshot("playing", "spotify:album:A"),
+    app.live = _speaker(live.Snapshot("playing", QUEUE, "mpd"),
                         card="card-A", owned=True)
 
     with patch("main.utils") as mock_utils:
@@ -388,24 +405,9 @@ def test_the_loaded_cards_own_playback_is_left_alone(app):
     assert app.player is player
 
 
-def test_another_cards_album_pushed_from_a_phone_is_adopted(app):
-    app.player = MagicMock(rfid="card-A", playing=True)
-    app.live = _speaker(live.Snapshot("playing", "spotify:album:B"),
-                        card="card-B")
-    new_player = MagicMock(rfid="card-B")
-
-    with patch("main.utils") as mock_utils, patch("main.sqlite3"):
-        mock_utils.get_music_data.return_value = {"rfid": "card-B"}
-        mock_utils.create_player.return_value = new_player
-        app.record_playback_activity()
-
-    assert app.player is new_player
-
-
 def test_a_failed_adoption_does_not_stop_the_watchdog(app):
     app.player = None
-    app.live = _speaker(live.Snapshot("playing", "spotify:album:A"),
-                        card="card-A")
+    app.live = _speaker(live.Snapshot("playing", QUEUE, "mpd"), card="card-A")
 
     with patch("main.utils.get_music_data", side_effect=RuntimeError("boom")), \
             patch("main.sqlite3"):

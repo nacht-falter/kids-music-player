@@ -482,11 +482,11 @@ Only when the box is silent (nothing loaded, or the Spotify session has moved to
 another speaker) does play start the box's own card again. After a reboot that is
 always the last card played, never other content.
 
-When the music that is playing is a card's album, the player recognises the card and
-loads it, without interrupting the music. This covers a phone pushing a card's album
-and a restart of the player under running music. Its position is then saved as usual
-and it counts as the last card played. The position of content that is not a card is
-never saved.
+When mpd is playing exactly a local card's folder with no card loaded (typically after
+a restart of the player), the player recognises the card and loads it without
+interrupting the music. Its position is then saved as usual and it counts as the last
+card played. Spotify playback is picked up as a card only by a scan or a play press,
+never on its own. The position of content that is not a card is never saved.
 
 ## Troubleshooting
 

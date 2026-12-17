@@ -402,8 +402,10 @@ class SpotifyPlayer:
         # track, True when we asked for a change without naming it, None when
         # we asked for nothing.
         self.expected_track = None
-        # The payload of the last status check; see reuse_status_once().
+        # The payload of the last status check, and when it arrived; see
+        # reuse_status_once().
         self.last_playback = None
+        self.last_playback_at = None
         self._reuse_status = False
         logging.info("SpotifyPlayer initialized for RFID %s", rfid)
 
@@ -797,10 +799,12 @@ class SpotifyPlayer:
                 # about whether we are still playing read stale state.
                 self.playing = False
                 self.last_playback = None
+                self.last_playback_at = time.monotonic()
                 return None
             response.raise_for_status()
             playback = response.json()
             self.last_playback = playback
+            self.last_playback_at = time.monotonic()
             # Spotify sends explicit nulls for these, so a dict default is not
             # enough - it only applies when the key is absent.
             device_id = (playback.get("device") or {}).get("id")
@@ -816,23 +820,32 @@ class SpotifyPlayer:
             return playback
         except requests.RequestException as e:
             self.last_playback = None
+            self.last_playback_at = None
             self.handle_exception("Playback status check failed", e)
             return None
+
+    # How old a handed-over status check may be. A press acts within a
+    # fraction of a second of its look; anything older is asked again.
+    REUSE_STATUS_SECONDS = 2.0
 
     def reuse_status_once(self):
         """Let the next decision use the status check just taken
 
         For a button press that has just looked (live.SpotifyLive.snapshot)
-        and now acts: a press should cost one round trip, not two. One-shot
-        rather than an age limit, so a status check taken for anything else -
-        the watchdog's, say - never decides a press.
+        and now acts: a press should cost one round trip, not two. One-shot,
+        so a status check taken for anything else - the watchdog's, say -
+        never decides a press; and age-limited, so a hand-over that was never
+        used (a press on content that is no card) cannot decide a later one.
         """
         self._reuse_status = True
 
     def _fresh_playback(self):
         """The status check handed over for this decision, or a new one"""
-        if getattr(self, "_reuse_status", False):
-            self._reuse_status = False
+        handed_over = getattr(self, "_reuse_status", False)
+        self._reuse_status = False
+        if (handed_over and self.last_playback_at is not None
+                and time.monotonic() - self.last_playback_at
+                < self.REUSE_STATUS_SECONDS):
             return self.last_playback
         return self.check_playback_status()
 
