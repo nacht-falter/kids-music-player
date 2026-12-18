@@ -147,6 +147,20 @@ def test_handle_already_playing_toggle():
     player.toggle_playback.assert_called_once()
     player.restart_playback.assert_not_called()
 
+def test_rescanning_while_other_music_plays_resumes_the_card():
+    """toem3, 2026-12-18: a phone's album playing counted as this card
+    playing, and the scan restarted the card from track 1"""
+    player = MagicMock()
+    player.is_series = True
+    player.playing = True
+    player.owns_playback.return_value = False
+    handle_already_playing(player)
+    player.play.assert_called_once()
+    player.restart_playback.assert_not_called()
+    player.next_episode.assert_not_called()
+    player.toggle_playback.assert_not_called()
+
+
 def test_shutdown_calls(monkeypatch):
     # Explicit: this asserts the production branch, so DEVELOPMENT must be off.
     monkeypatch.delenv("DEVELOPMENT", raising=False)

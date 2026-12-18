@@ -131,8 +131,12 @@ class AudioPlayer:
         self.playing = True
         self.playback_started = True
 
-    def owns_playback(self):
-        """Whether mpd's queue is this card's album"""
+    def owns_playback(self, playback=None):
+        """Whether mpd's queue is this card's album
+
+        `playback` is accepted for SpotifyPlayer's signature and ignored:
+        mpd is asked directly, which is local and cheap.
+        """
         return queue_belongs_to(queue_files(), self.location)
 
     def toggle_playback(self):

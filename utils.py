@@ -356,7 +356,18 @@ def handle_already_playing(player):
     # Refresh before branching: the cached flag goes stale whenever something
     # happens outside our control - spotifyd restarting, a phone taking the
     # session - and acting on a stale True quietly does the wrong thing.
-    player.check_playback_status()
+    playback = player.check_playback_status()
+
+    if not player.owns_playback(playback):
+        # Something else plays here, or nothing: this scan is a fresh start
+        # of the card, from where it was left. `playing` alone counted a
+        # phone's album as this card playing, and the scan restarted the card
+        # from its first track - or, on a series, skipped an episode (toem3,
+        # 2026-12-18).
+        logging.info("The card's own playback is not what plays here. "
+                     "Playing it from its saved position.")
+        player.play()
+        return
 
     if player.playing:
         # Re-scanning a playing card means "go round again". For an album
