@@ -133,35 +133,32 @@ def test_spotify_player_missing_device_id(monkeypatch):
         with pytest.raises(ValueError, match="SPOTIFY_DEVICE_ID"):
             SpotifyPlayer("rfid123", None, "spotify:album:123")
 
-def test_spotify_player_transfer_playback_success(monkeypatch):
+def _devices_player(monkeypatch):
     monkeypatch.setenv("SPOTIFY_DEVICE_ID", "test_device")
-    db = setup_in_memory_db()
-    
-    # Mock utils before importing spotify to avoid circular import
+    setup_in_memory_db()
     with patch.dict('sys.modules', {'utils': MagicMock()}):
         from spotify import SpotifyPlayer
-        player = SpotifyPlayer("rfid123", None, "spotify:album:123")
-        
-        # Mock only the put method
-        mock_response = MagicMock()
-        mock_response.raise_for_status.return_value = None
-        with patch('spotify._session.put', return_value=mock_response):
-            result = player.transfer_playback(play=False)
-            assert result is True
+        return SpotifyPlayer("rfid123", None, "spotify:album:123")
 
-def test_spotify_player_transfer_playback_failure(monkeypatch):
-    monkeypatch.setenv("SPOTIFY_DEVICE_ID", "test_device")
-    db = setup_in_memory_db()
-    
-    # Mock utils before importing spotify to avoid circular import
-    with patch.dict('sys.modules', {'utils': MagicMock()}):
-        from spotify import SpotifyPlayer
-        player = SpotifyPlayer("rfid123", None, "spotify:album:123")
-        
-        # Mock only the put method with the correct exception type
-        with patch('spotify._session.put', side_effect=requests.RequestException("Network error")):
-            result = player.transfer_playback(play=False)
-            assert result is False
+
+def test_device_available_when_spotify_lists_the_box(monkeypatch):
+    player = _devices_player(monkeypatch)
+    response = MagicMock()
+    response.json.return_value = {"devices": [{"id": "phone"},
+                                              {"id": "test_device"}]}
+    with patch('spotify._session.get', return_value=response):
+        assert player.device_available() is True
+
+
+def test_device_not_available_when_missing_or_unreachable(monkeypatch):
+    player = _devices_player(monkeypatch)
+    response = MagicMock()
+    response.json.return_value = {"devices": [{"id": "phone"}]}
+    with patch('spotify._session.get', return_value=response):
+        assert player.device_available() is False
+    with patch('spotify._session.get',
+               side_effect=requests.RequestException("Network error")):
+        assert player.device_available() is False
 
 def test_spotify_player_is_ready_true(monkeypatch):
     monkeypatch.setenv("SPOTIFY_DEVICE_ID", "test_device")
@@ -1652,27 +1649,3 @@ class TestTrackChangeLog:
 
         assert "WARNING" not in caplog.text
 
-
-class TestPauseElsewhere:
-    def _player(self, playback):
-        player = spotify.SpotifyPlayer.__new__(spotify.SpotifyPlayer)
-        player.device_id = "box"
-        player.base_url = "https://api.spotify.com/v1"
-        player.last_playback = playback
-        player._get_headers = lambda: {}
-        return player
-
-    def test_pauses_a_phone_that_is_playing(self):
-        player = self._player({"is_playing": True,
-                               "device": {"id": "phone", "name": "Pixel"}})
-        with patch("spotify._api") as api:
-            assert player.pause_elsewhere() is True
-        assert api.call_args[0][1].endswith("/me/player/pause")
-
-    def test_leaves_a_paused_phone_and_this_box_alone(self):
-        for playback in ({"is_playing": False, "device": {"id": "phone"}},
-                         {"is_playing": True, "device": {"id": "box"}},
-                         None):
-            with patch("spotify._api") as api:
-                assert self._player(playback).pause_elsewhere() is False
-            api.assert_not_called()

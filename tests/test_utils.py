@@ -63,10 +63,9 @@ def test_create_player_spotify(monkeypatch):
             self.playback_state = playback_state
             self.location = location
             self._ready = True
-        def transfer_playback(self, play):
-            # Mirrors the real contract: True on success, False on failure.
-            # create_player now relies on this, so a double returning None
-            # silently looks like a failed transfer.
+        def device_available(self):
+            # Mirrors the real contract: True when listed. A double returning
+            # None would silently look like a missing device.
             return True
         def is_ready(self):
             return self._ready
@@ -252,7 +251,8 @@ def test_create_player_fails_fast_on_permanent_auth_error(monkeypatch):
     def boom(*args, **kwargs):
         raise spotify.SpotifyAuthError("rejected", permanent=True)
 
-    monkeypatch.setattr(spotify.SpotifyPlayer, "transfer_playback", boom)
+    monkeypatch.setattr(spotify.SpotifyPlayer, "is_ready", lambda self: False)
+    monkeypatch.setattr(spotify.SpotifyPlayer, "device_available", boom)
     monkeypatch.setenv("SPOTIFY_DEVICE_ID", "test_device")
     music_data = {"rfid": "abc", "source": "spotify",
                   "playback_state": None, "location": "spotify:album:x"}
@@ -266,8 +266,8 @@ def test_create_player_still_retries_transient_failures(monkeypatch):
     """Only auth failures short-circuit; a slow spotifyd still gets its retries"""
     import spotify
 
-    monkeypatch.setattr(spotify.SpotifyPlayer, "transfer_playback",
-                        lambda self, play=False: False)
+    monkeypatch.setattr(spotify.SpotifyPlayer, "device_available",
+                        lambda self: False)
     monkeypatch.setattr(spotify.SpotifyPlayer, "is_ready", lambda self: False)
     monkeypatch.setenv("SPOTIFY_DEVICE_ID", "test_device")
     music_data = {"rfid": "abc", "source": "spotify",
@@ -303,127 +303,46 @@ def test_handle_already_playing_uses_refreshed_value():
     player.restart_playback.assert_not_called()
 
 
-def test_create_player_skips_readiness_check_after_failed_transfer():
-    """is_ready() is a second round trip confirming what we already know"""
+def _create(retries=3, **patches):
     import spotify
-    calls = {"is_ready": 0}
-
-    def failed_transfer(self, play=False):
-        return False
-
-    def counted_is_ready(self):
-        calls["is_ready"] += 1
-        return False
-
-    with patch.object(spotify.SpotifyPlayer, "transfer_playback", failed_transfer), \
-            patch.object(spotify.SpotifyPlayer, "is_ready", counted_is_ready), \
-            patch.dict(os.environ, {"SPOTIFY_DEVICE_ID": "d"}), \
-            patch("utils.time.sleep"):
-        music_data = {"rfid": "abc", "source": "spotify",
-                      "playback_state": None, "location": "spotify:album:x"}
-        assert create_player(music_data, retries=3) is None
-
-    # Only the up-front "already active?" check - none after the transfers.
-    assert calls["is_ready"] == 1
+    with patch.dict(os.environ, {"SPOTIFY_DEVICE_ID": "d"}), \
+            patch("utils.time.sleep"), \
+            patch.multiple(spotify.SpotifyPlayer, **patches):
+        return create_player({"rfid": "abc", "source": "spotify",
+                              "playback_state": None,
+                              "location": "spotify:album:x"}, retries=retries)
 
 
-def test_create_player_still_checks_readiness_after_successful_transfer():
+def test_create_player_does_not_move_the_session():
+    """The card's play request moves it: a separate move played a phone's
+    track on the box first, and a paused move was dropped (toem3, 2026-12-18)"""
     import spotify
-    calls = {"is_ready": 0}
-
-    def ok_transfer(self, play=False):
-        return True
-
-    def ready(self):
-        calls["is_ready"] += 1
-        # Not active before the transfer, ready after it.
-        return calls["is_ready"] > 1
-
-    with patch.object(spotify.SpotifyPlayer, "transfer_playback", ok_transfer), \
-            patch.object(spotify.SpotifyPlayer, "is_ready", ready), \
-            patch.dict(os.environ, {"SPOTIFY_DEVICE_ID": "d"}):
-        music_data = {"rfid": "abc", "source": "spotify",
-                      "playback_state": None, "location": "spotify:album:x"}
-        assert create_player(music_data, retries=3) is not None
-
-    assert calls["is_ready"] == 2
+    assert not hasattr(spotify.SpotifyPlayer, "transfer_playback")
+    assert _create(is_ready=lambda self: False,
+                   device_available=lambda self: True) is not None
 
 
-def test_create_player_waits_for_spotify_before_transferring_again():
-    """toem3, 2026-12-18: ready was asked once, 50 ms after the transfer, and
-    every press transferred twice"""
-    import spotify
-    calls = {"is_ready": 0}
-    transfer = MagicMock(return_value=True)
-
-    def ready(self):
-        calls["is_ready"] += 1
-        return calls["is_ready"] >= 3     # not active, not yet, then ready
-
-    with patch.object(spotify.SpotifyPlayer, "transfer_playback", transfer), \
-            patch.object(spotify.SpotifyPlayer, "is_ready", ready), \
-            patch.object(spotify.SpotifyPlayer, "pause_elsewhere", lambda self: False), \
-            patch.dict(os.environ, {"SPOTIFY_DEVICE_ID": "d"}), \
-            patch("utils.time.sleep"):
-        music_data = {"rfid": "abc", "source": "spotify",
-                      "playback_state": None, "location": "spotify:album:x"}
-        assert create_player(music_data, retries=3) is not None
-
-    transfer.assert_called_once()
+def test_create_player_waits_until_spotify_lists_the_box():
+    """At boot the box is not registered yet: that is what the retries are for"""
+    answers = iter([False, False, True])
+    ready = MagicMock(return_value=False)
+    assert _create(retries=5, is_ready=ready,
+                   device_available=lambda self: next(answers)) is not None
+    # Asked whether already active only on the first attempt.
+    ready.assert_called_once()
 
 
-def test_create_player_pauses_the_other_device_before_the_transfer():
-    """The transfer keeps the session's state: a phone's playing track played
-    on the box until the card started (toem3, 2026-12-18)"""
-    import spotify
-    order = []
-
-    with patch.object(spotify.SpotifyPlayer, "is_ready", lambda self: order.append("ready") or len(order) > 2), \
-            patch.object(spotify.SpotifyPlayer, "pause_elsewhere", lambda self: order.append("pause")), \
-            patch.object(spotify.SpotifyPlayer, "transfer_playback", lambda self, play=False: order.append("transfer") or True), \
-            patch.dict(os.environ, {"SPOTIFY_DEVICE_ID": "d"}):
-        music_data = {"rfid": "abc", "source": "spotify",
-                      "playback_state": None, "location": "spotify:album:x"}
-        assert create_player(music_data, retries=3) is not None
-
-    assert order[:3] == ["ready", "pause", "transfer"]
+def test_create_player_gives_up_when_the_box_never_appears():
+    assert _create(is_ready=lambda self: False,
+                   device_available=lambda self: False) is None
 
 
-def test_create_player_does_not_transfer_to_the_already_active_device():
-    """A transfer with play=False paused a speaker that was playing here"""
-    import spotify
-    transfer = MagicMock(return_value=True)
-
-    with patch.object(spotify.SpotifyPlayer, "transfer_playback", transfer), \
-            patch.object(spotify.SpotifyPlayer, "is_ready", lambda self: True), \
-            patch.dict(os.environ, {"SPOTIFY_DEVICE_ID": "d"}):
-        music_data = {"rfid": "abc", "source": "spotify",
-                      "playback_state": None, "location": "spotify:album:x"}
-        assert create_player(music_data, retries=3) is not None
-
-    transfer.assert_not_called()
-
-
-def test_create_player_asks_whether_already_active_only_once():
-    """A retry means it was not active; asking again only adds a round trip"""
-    import spotify
-    calls = {"is_ready": 0}
-
-    def counted_is_ready(self):
-        calls["is_ready"] += 1
-        return False
-
-    with patch.object(spotify.SpotifyPlayer, "transfer_playback",
-                      lambda self, play=False: True), \
-            patch.object(spotify.SpotifyPlayer, "is_ready", counted_is_ready), \
-            patch.dict(os.environ, {"SPOTIFY_DEVICE_ID": "d"}), \
-            patch("utils.time.sleep"):
-        music_data = {"rfid": "abc", "source": "spotify",
-                      "playback_state": None, "location": "spotify:album:x"}
-        assert create_player(music_data, retries=3) is None
-
-    # One up-front check, then READY_POLLS after each of the three transfers.
-    assert calls["is_ready"] == 1 + 3 * utils.READY_POLLS
+def test_create_player_keeps_a_box_that_is_already_active():
+    """is_ready() also reads the live position of a card still playing here"""
+    available = MagicMock(return_value=True)
+    assert _create(is_ready=lambda self: True,
+                   device_available=available) is not None
+    available.assert_not_called()
 
 
 def test_create_player_retries_when_the_token_is_merely_unavailable(monkeypatch):
@@ -436,11 +355,12 @@ def test_create_player_retries_when_the_token_is_merely_unavailable(monkeypatch)
     import spotify
     attempts = {"n": 0}
 
-    def no_token_yet(self, play=False):
+    def no_token_yet(self):
         attempts["n"] += 1
         raise spotify.SpotifyAuthError("could not reach Spotify", permanent=False)
 
-    with patch.object(spotify.SpotifyPlayer, "transfer_playback", no_token_yet), \
+    with patch.object(spotify.SpotifyPlayer, "is_ready", lambda self: False), \
+            patch.object(spotify.SpotifyPlayer, "device_available", no_token_yet), \
             patch.dict(os.environ, {"SPOTIFY_DEVICE_ID": "d"}), \
             patch("utils.time.sleep"):
         music_data = {"rfid": "abc", "source": "spotify",
@@ -638,7 +558,7 @@ def test_explain_says_so_when_nothing_can_be_read(tmp_path, monkeypatch, caplog)
 
 def test_create_player_explains_once(monkeypatch):
     player = MagicMock()
-    player.transfer_playback.return_value = False
+    player.device_available.return_value = False
     player.is_ready.return_value = False    # not already the active device
     monkeypatch.setattr("spotify.SpotifyPlayer", lambda *a, **k: player)
     with patch.object(utils, "explain_missing_device") as explain, \

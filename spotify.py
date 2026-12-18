@@ -426,50 +426,32 @@ class SpotifyPlayer:
     def _device_url(self, endpoint):
         return f"{self.base_url}/me/player/{endpoint}?device_id={self.device_id}"
 
-    def transfer_playback(self, play=False):
-        url = f"{self.base_url}/me/player"
-        data = {"device_ids": [self.device_id], "play": play}
+    def device_available(self):
+        """Whether Spotify lists this box among the account's devices
+
+        The box does not need the session before a card plays: the card's
+        play request names the box, and Spotify moves the session and starts
+        the card in one step. A separate move first kept the session's state,
+        so a phone's track played on the box before the card; pausing the
+        phone first made librespot drop the moved session (toem3, 2026-12-18).
+        Listed means the play request can reach it - at boot it is not yet.
+        """
         try:
-            response = _api("put", url, headers=self._get_headers(), json=data)
+            response = _api("get", f"{self.base_url}/me/player/devices",
+                            headers=self._get_headers())
             response.raise_for_status()
-            logging.info("Playback transferred to device %s", self.device_id)
-            return True
+            devices = response.json().get("devices") or []
+            return any(d.get("id") == self.device_id for d in devices)
         except SpotifyAuthError:
-            # Not retryable: re-raise so create_player stops immediately
-            # rather than spending ten seconds proving it again.
+            # Not retryable: re-raise so create_player stops immediately.
             raise
-        except requests.RequestException as e:
-            self.handle_exception("Transfer playback failed", e)
+        except (requests.RequestException, ValueError) as e:
+            self.handle_exception("Listing Spotify devices failed", e)
             return False
 
     def is_ready(self):
         playback = self.check_playback_status()
         return playback is not None and self.active_device == self.device_id
-
-    def pause_elsewhere(self):
-        """Pause the session where it plays, if that is another device
-
-        Before a transfer: transfer_playback(play=False) keeps the session's
-        state, so a phone's playing track carried over and played on the box
-        until the card's play request landed (toem3, 2026-12-18). Uses the
-        status from the is_ready() just before - no extra request when nothing
-        plays elsewhere. A failure is only logged: the transfer and play still
-        go ahead, with the old blip.
-        """
-        playback = self.last_playback or {}
-        device_id = (playback.get("device") or {}).get("id")
-        if not playback.get("is_playing") or device_id in (None, self.device_id):
-            return False
-        try:
-            response = _api("put", f"{self.base_url}/me/player/pause",
-                            headers=self._get_headers())
-            response.raise_for_status()
-            logging.info("Paused the session on %s before taking it over",
-                         (playback.get("device") or {}).get("name", "another device"))
-            return True
-        except requests.RequestException as e:
-            logging.warning("Could not pause the other device first: %s", e)
-            return False
 
     def _context_uri(self):
         """The Spotify context this card plays

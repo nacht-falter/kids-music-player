@@ -162,9 +162,9 @@ def blob_account(path):
 
 
 def explain_missing_device():
-    """Log why Spotify has no device for us, when a transfer says it has none
+    """Log why Spotify has no device for us, when it does not list the box
 
-    The 404s that follow a failed transfer say the device is not there but
+    A missing device says the device is not there but
     never why. Much the likeliest cause is that a Spotify client on the
     network logged spotifyd into a different account - that is what Connect
     discovery is for, and we leave it on so both boxes can be played to from a
@@ -185,22 +185,6 @@ def explain_missing_device():
 
     logging.error("No Spotify device for us: spotifyd is on %s; credentials %s",
                   running_as or "an unknown account", blobs or "unreadable")
-
-
-# After a transfer Spotify takes a moment to report the new device. Asked
-# once, 50 ms later, it never had, so every transfer was repeated a second
-# later - ~1.5 s of the ~3 s from a press to music on toem3 (2026-12-18).
-READY_POLLS = 4
-READY_POLL_INTERVAL = 0.25
-
-
-def _ready_after_transfer(player):
-    for poll in range(READY_POLLS):
-        if poll:
-            time.sleep(READY_POLL_INTERVAL)
-        if player.is_ready():
-            return True
-    return False
 
 
 def create_player(music_data, retries=10, delay=1):
@@ -230,18 +214,16 @@ def create_player(music_data, retries=10, delay=1):
         for attempt in range(retries):
             try:
                 player = player_class(rfid, playback_state, location)
-                # spotifyd outlives this process. Rebuilt under a speaker that
-                # is still playing, this device already holds the session, and
-                # transferring with play=False paused it - only for the press
-                # that rebuilt the player to resume it again (toem,
-                # 2026-10-26). Asked once: a retry means it was not active.
-                if attempt == 0:
-                    if player.is_ready():
-                        logging.info(
-                            "Spotify player ready; already the active device")
-                        return player
-                    player.pause_elsewhere()
-                transferred = player.transfer_playback(play=False)
+                # Also reads the live position: a card still playing here is
+                # continued from where it is, not from its last save. Asked
+                # once: a retry means this box was not active.
+                if attempt == 0 and player.is_ready():
+                    logging.info(
+                        "Spotify player ready; already the active device")
+                    return player
+                # No session move here: the card's play request names this
+                # box and moves the session itself (device_available()).
+                available = player.device_available()
             except SpotifyAuthError as e:
                 if e.permanent:
                     # Spotify rejected the credentials; retrying cannot produce
@@ -255,17 +237,13 @@ def create_player(music_data, retries=10, delay=1):
                     attempt + 1, retries, e)
                 time.sleep(delay)
                 continue
-            # Only ask whether it is ready if the transfer worked. When it
-            # did not, the device is not there and is_ready() is a second HTTP
-            # round trip to confirm what we already know - which was most of
-            # the 17.4s a failing scan took before any sound came out.
-            if transferred and _ready_after_transfer(player):
-                logging.info(
-                    "Spotify player ready after %d attempt(s)", attempt + 1)
+            if available:
+                logging.info("Spotify device available after %d attempt(s)",
+                             attempt + 1)
                 return player
             # Ten identical 404s say the device is not there but never why.
             # Explain once, on the first failure, then retry as before.
-            if attempt == 0 and not transferred:
+            if attempt == 0:
                 explain_missing_device()
             logging.warning("Spotify player not ready (attempt %d/%d), retrying in %d seconds...",
                             attempt + 1, retries, delay)
