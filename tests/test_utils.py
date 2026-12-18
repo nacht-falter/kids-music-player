@@ -349,6 +349,46 @@ def test_create_player_still_checks_readiness_after_successful_transfer():
     assert calls["is_ready"] == 2
 
 
+def test_create_player_waits_for_spotify_before_transferring_again():
+    """toem3, 2026-12-18: ready was asked once, 50 ms after the transfer, and
+    every press transferred twice"""
+    import spotify
+    calls = {"is_ready": 0}
+    transfer = MagicMock(return_value=True)
+
+    def ready(self):
+        calls["is_ready"] += 1
+        return calls["is_ready"] >= 3     # not active, not yet, then ready
+
+    with patch.object(spotify.SpotifyPlayer, "transfer_playback", transfer), \
+            patch.object(spotify.SpotifyPlayer, "is_ready", ready), \
+            patch.object(spotify.SpotifyPlayer, "pause_elsewhere", lambda self: False), \
+            patch.dict(os.environ, {"SPOTIFY_DEVICE_ID": "d"}), \
+            patch("utils.time.sleep"):
+        music_data = {"rfid": "abc", "source": "spotify",
+                      "playback_state": None, "location": "spotify:album:x"}
+        assert create_player(music_data, retries=3) is not None
+
+    transfer.assert_called_once()
+
+
+def test_create_player_pauses_the_other_device_before_the_transfer():
+    """The transfer keeps the session's state: a phone's playing track played
+    on the box until the card started (toem3, 2026-12-18)"""
+    import spotify
+    order = []
+
+    with patch.object(spotify.SpotifyPlayer, "is_ready", lambda self: order.append("ready") or len(order) > 2), \
+            patch.object(spotify.SpotifyPlayer, "pause_elsewhere", lambda self: order.append("pause")), \
+            patch.object(spotify.SpotifyPlayer, "transfer_playback", lambda self, play=False: order.append("transfer") or True), \
+            patch.dict(os.environ, {"SPOTIFY_DEVICE_ID": "d"}):
+        music_data = {"rfid": "abc", "source": "spotify",
+                      "playback_state": None, "location": "spotify:album:x"}
+        assert create_player(music_data, retries=3) is not None
+
+    assert order[:3] == ["ready", "pause", "transfer"]
+
+
 def test_create_player_does_not_transfer_to_the_already_active_device():
     """A transfer with play=False paused a speaker that was playing here"""
     import spotify
@@ -382,8 +422,8 @@ def test_create_player_asks_whether_already_active_only_once():
                       "playback_state": None, "location": "spotify:album:x"}
         assert create_player(music_data, retries=3) is None
 
-    # One up-front check, then one after each of the three transfers.
-    assert calls["is_ready"] == 4
+    # One up-front check, then READY_POLLS after each of the three transfers.
+    assert calls["is_ready"] == 1 + 3 * utils.READY_POLLS
 
 
 def test_create_player_retries_when_the_token_is_merely_unavailable(monkeypatch):

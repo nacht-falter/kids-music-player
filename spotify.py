@@ -446,6 +446,31 @@ class SpotifyPlayer:
         playback = self.check_playback_status()
         return playback is not None and self.active_device == self.device_id
 
+    def pause_elsewhere(self):
+        """Pause the session where it plays, if that is another device
+
+        Before a transfer: transfer_playback(play=False) keeps the session's
+        state, so a phone's playing track carried over and played on the box
+        until the card's play request landed (toem3, 2026-12-18). Uses the
+        status from the is_ready() just before - no extra request when nothing
+        plays elsewhere. A failure is only logged: the transfer and play still
+        go ahead, with the old blip.
+        """
+        playback = self.last_playback or {}
+        device_id = (playback.get("device") or {}).get("id")
+        if not playback.get("is_playing") or device_id in (None, self.device_id):
+            return False
+        try:
+            response = _api("put", f"{self.base_url}/me/player/pause",
+                            headers=self._get_headers())
+            response.raise_for_status()
+            logging.info("Paused the session on %s before taking it over",
+                         (playback.get("device") or {}).get("name", "another device"))
+            return True
+        except requests.RequestException as e:
+            logging.warning("Could not pause the other device first: %s", e)
+            return False
+
     def _context_uri(self):
         """The Spotify context this card plays
 

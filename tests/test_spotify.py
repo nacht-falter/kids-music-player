@@ -1651,3 +1651,28 @@ class TestTrackChangeLog:
         self._see(player, self.TRACKS[2])
 
         assert "WARNING" not in caplog.text
+
+
+class TestPauseElsewhere:
+    def _player(self, playback):
+        player = spotify.SpotifyPlayer.__new__(spotify.SpotifyPlayer)
+        player.device_id = "box"
+        player.base_url = "https://api.spotify.com/v1"
+        player.last_playback = playback
+        player._get_headers = lambda: {}
+        return player
+
+    def test_pauses_a_phone_that_is_playing(self):
+        player = self._player({"is_playing": True,
+                               "device": {"id": "phone", "name": "Pixel"}})
+        with patch("spotify._api") as api:
+            assert player.pause_elsewhere() is True
+        assert api.call_args[0][1].endswith("/me/player/pause")
+
+    def test_leaves_a_paused_phone_and_this_box_alone(self):
+        for playback in ({"is_playing": False, "device": {"id": "phone"}},
+                         {"is_playing": True, "device": {"id": "box"}},
+                         None):
+            with patch("spotify._api") as api:
+                assert self._player(playback).pause_elsewhere() is False
+            api.assert_not_called()

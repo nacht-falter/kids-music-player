@@ -187,6 +187,22 @@ def explain_missing_device():
                   running_as or "an unknown account", blobs or "unreadable")
 
 
+# After a transfer Spotify takes a moment to report the new device. Asked
+# once, 50 ms later, it never had, so every transfer was repeated a second
+# later - ~1.5 s of the ~3 s from a press to music on toem3 (2026-12-18).
+READY_POLLS = 4
+READY_POLL_INTERVAL = 0.25
+
+
+def _ready_after_transfer(player):
+    for poll in range(READY_POLLS):
+        if poll:
+            time.sleep(READY_POLL_INTERVAL)
+        if player.is_ready():
+            return True
+    return False
+
+
 def create_player(music_data, retries=10, delay=1):
     """Create audio player instance"""
     rfid = music_data["rfid"]
@@ -219,10 +235,12 @@ def create_player(music_data, retries=10, delay=1):
                 # transferring with play=False paused it - only for the press
                 # that rebuilt the player to resume it again (toem,
                 # 2026-10-26). Asked once: a retry means it was not active.
-                if attempt == 0 and player.is_ready():
-                    logging.info(
-                        "Spotify player ready; already the active device")
-                    return player
+                if attempt == 0:
+                    if player.is_ready():
+                        logging.info(
+                            "Spotify player ready; already the active device")
+                        return player
+                    player.pause_elsewhere()
                 transferred = player.transfer_playback(play=False)
             except SpotifyAuthError as e:
                 if e.permanent:
@@ -241,7 +259,7 @@ def create_player(music_data, retries=10, delay=1):
             # did not, the device is not there and is_ready() is a second HTTP
             # round trip to confirm what we already know - which was most of
             # the 17.4s a failing scan took before any sound came out.
-            if transferred and player.is_ready():
+            if transferred and _ready_after_transfer(player):
                 logging.info(
                     "Spotify player ready after %d attempt(s)", attempt + 1)
                 return player
