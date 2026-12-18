@@ -263,12 +263,11 @@ def test_no_led_module_is_fine(handler):
 # --- recovering a player after the controller restarted ----------------------
 
 class TestTogglingWithNoPlayer:
-    """spotifyd outlives this process, so audio can be playing with no player
+    """A play press with no card loaded, on a box that is silent
 
-    Restarting the service (a crash, a deploy, a manual restart) drops the
-    in-memory player, but the Spotify Connect session in spotifyd keeps
-    streaming. The next button press has to cope with a speaker that is
-    already playing.
+    Music already playing here - even a card's album left running across a
+    restart - is handled before this, as playback the box did not start
+    (TestPlaybackThatIsNotACard). What reaches the card is a silent box.
     """
 
     def _press_with_last_played(self, handler, player):
@@ -279,17 +278,14 @@ class TestTogglingWithNoPlayer:
             handler.handle_action("toggle_playback")
         return mock_utils
 
-    def test_does_not_seek_when_the_speaker_is_already_playing(self, handler):
-        """A pause press must not become a jump to the stored position
-
-        play() PUTs context_uri plus the stored position unconditionally, so
-        using it here restarted the story somewhere the child did not expect.
-        """
+    def test_a_silent_box_plays_the_last_card(self, handler):
+        """Not toggle: the session arrives with the phone's playing state, and
+        a toggle paused it - the press left silence (toem3, 2026-12-18)"""
         player = MagicMock()
         self._press_with_last_played(handler, player)
 
-        player.play.assert_not_called()
-        player.toggle_playback.assert_called_once()
+        player.play.assert_called_once()
+        player.toggle_playback.assert_not_called()
 
     def test_the_new_player_is_kept(self, handler):
         player = MagicMock()

@@ -436,14 +436,17 @@ class PlayerActionHandler:
                     new_player = utils.create_player(music_data)
                     if new_player:
                         self.set_player(new_player)
-                        # Not play(): spotifyd outlives this process, so the
-                        # speaker may already be playing this very album with
-                        # the controller merely restarted underneath it. play()
-                        # would seek to the stored position, turning a pause
-                        # press into a jump to somewhere the child did not
-                        # expect. toggle_playback() looks first and pauses,
-                        # resumes or reclaims as the live state requires.
-                        new_player.toggle_playback()
+                        # play(), not toggle_playback(). Toggle was for a
+                        # restart under the card's own running album, where a
+                        # pause press must not jump to the stored position.
+                        # That press is now handled before this point, as
+                        # playback this box did not start (TODO 43), so the
+                        # box is silent here. Toggle then did harm: the
+                        # transfer in create_player() keeps the current state,
+                        # so a phone's playing session arrived playing and the
+                        # toggle paused it - the press left silence (toem3,
+                        # 2026-12-18).
+                        new_player.play()
                 except Exception:
                     logging.exception("Failed to create player.")
                     utils.play_sound("playback_error")
