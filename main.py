@@ -9,7 +9,6 @@ from dotenv import load_dotenv
 
 import buttons
 import db_setup
-import live
 import local
 import spotify
 import status_web
@@ -53,9 +52,6 @@ class RFIDMusicPlayer:
         # whoever started it. The status page reads it, so the page and the
         # idle shutdown cannot disagree.
         self.box_playing = False
-        # Asks the speaker what it is playing, whoever started it; built on
-        # first use, once .env is loaded (see live.backend()).
-        self.live = None
         self.activity_lock = threading.Lock()
         self.sync_done = threading.Event()
         self.db = None
@@ -179,13 +175,6 @@ class RFIDMusicPlayer:
         except (RuntimeError, FileNotFoundError) as e:
             logging.warning("Input handler setup failed: %s", e)
 
-        # Built here, before the first card or press, so a local card already
-        # silences Spotify on a box with both; the buttons share it.
-        speaker = self.live_backend()
-        logging.info("Sources: %s", ", ".join(speaker.sources))
-        if self.button_handler:
-            self.button_handler.live = speaker
-
         # One look only: if the reader is not there yet, next_card() keeps
         # looking, so nothing else has to wait for it.
         if not self.connect_reader():
@@ -279,25 +268,7 @@ class RFIDMusicPlayer:
                 # takes the session, our position is no longer visible.
                 player.refresh_playback_state()
 
-        speaker = self.live_backend()
-        if player:
-            # check_playback_status(), which the refresh just ran, sets
-            # `playing` only when this device is the active one - so this
-            # covers a scanned card and anything pushed to us alike. The
-            # speaker adds the box's other source: a paused local card must
-            # not make Spotify pushed from a phone count as idle, nor the
-            # reverse. seen_by() reuses the refresh, at no extra request.
-            playing = player.playing or speaker.seen_by(player).playing
-        else:
-            # No card loaded: ask the speaker itself, or music pushed from a
-            # phone, or left running across a restart of this program, would
-            # count as idle and the box would switch off mid-album (toem3,
-            # 2026-12-17). Costs one request per interval on Spotify boxes,
-            # and only while no card is loaded. A card playing like this
-            # stays foreign content until a scan or press loads it - see
-            # TODO 43 on why nothing adopts it.
-            playing = speaker.snapshot().playing
-
+        playing = self.music_is_playing(player)
         self.box_playing = playing
         now = time.monotonic()
         if playing:
@@ -306,14 +277,25 @@ class RFIDMusicPlayer:
                 self.record_play_time(now - self.last_play_check)
         self.last_play_check = now
 
-    def live_backend(self):
-        if self.live is None:
-            self.live = live.backend()
-            if len(self.live.sources) > 1:
-                # Both reach the speaker through ALSA, which mixes them, so a
-                # local card must silence Spotify before it starts.
-                local.before_play = self.live.silence_spotify
-        return self.live
+    @staticmethod
+    def music_is_playing(player):
+        """Whether this box plays anything, whoever started it
+
+        Not only the card: a phone's Spotify over a paused local card, or
+        music left running across a restart of this program with no card
+        loaded, counted as idle and the box switched off mid-album (toem3,
+        2026-12-17). Such music is only noticed, never turned into a card or
+        controlled by the buttons (TODO 43).
+        """
+        if player and player.playing:
+            return True
+        if local.mpd_is_playing():
+            return True
+        if isinstance(player, spotify.SpotifyPlayer):
+            # Its refresh has just asked Spotify about this box, and `playing`
+            # covers a phone's music on it as well as the card's.
+            return False
+        return spotify.device_is_playing()
 
     def record_play_time(self, elapsed):
         """Count the interval since the last check as played

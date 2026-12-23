@@ -47,6 +47,13 @@ class FakeMpc:
         return subprocess.CompletedProcess(argv, 0, out, "")
 
 
+@pytest.fixture(autouse=True)
+def silence():
+    """Stands in for pausing Spotify, which would ask its servers"""
+    with patch("spotify.pause_if_playing_here") as pause:
+        yield pause
+
+
 @pytest.fixture
 def fake_mpc():
     fake = FakeMpc()
@@ -286,3 +293,41 @@ def test_a_finished_album_is_saved_to_start_over(fake_mpc, music_db):
     AudioPlayer("rfid1", '{"track": "12", "position": "98%"}',
                 "Album").save_playback_state()
     assert music_db() == {"track": 1, "position": "0%"}
+
+
+@pytest.mark.parametrize("status, playing", [
+    (PLAYING, True), (PAUSED, False), (STOPPED, False), ("", False)])
+def test_mpd_is_playing(fake_mpc, status, playing):
+    fake_mpc.status = status
+    assert local.mpd_is_playing() is playing
+
+
+# --- a box with both: ALSA would mix Spotify with the card ------------------
+
+def test_a_card_silences_spotify_before_playing(fake_mpc, silence):
+    silence.side_effect = lambda: fake_mpc.calls.append("silenced")
+    AudioPlayer("r", None, "Album").play()
+    assert fake_mpc.calls.index("silenced") < fake_mpc.calls.index(
+        ["-q", "play", "1"])
+
+
+def test_a_failing_silence_never_stops_the_card(fake_mpc, silence):
+    silence.side_effect = RuntimeError("spotify down")
+    AudioPlayer("r", None, "Album").play()
+    assert ["-q", "play", "1"] in fake_mpc.calls
+
+
+@pytest.mark.parametrize("press, command", [
+    ("next_track", ["-q", "next"]), ("previous_track", ["-q", "prev"])])
+def test_a_skip_silences_spotify_only_from_a_paused_card(
+        fake_mpc, silence, press, command):
+    """A phone may play over a paused card, never over a playing one"""
+    player = AudioPlayer("r", None, "Album")
+    fake_mpc.status = PLAYING.replace("0:47", "0:01")
+    getattr(player, press)()
+    silence.assert_not_called()
+
+    fake_mpc.status = PAUSED.replace("0:47", "0:01")
+    getattr(player, press)()
+    silence.assert_called_once()
+    assert fake_mpc.calls.count(command) == 2

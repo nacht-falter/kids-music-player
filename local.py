@@ -37,20 +37,30 @@ def status_line(quiet=False):
     return lines[1] if len(lines) > 1 else None
 
 
-# Called before mpd starts playing a card, to silence another source first.
-# Set by main on a box that also plays Spotify, whose output ALSA would
-# otherwise mix with ours (live.Speaker.silence_spotify). Never allowed to
-# stop the card from playing.
-before_play = None
+def mpd_is_playing():
+    """Whether mpd is playing anything, card or not
+
+    For the idle watchdog: a player restart leaves mpd playing with nothing in
+    this process to ask, and the box used to switch off mid-album (toem3,
+    2026-12-17). Paused, stopped, no mpc and mpd unreachable all count as not
+    playing, as with spotify.device_is_playing().
+    """
+    return (status_line(quiet=True) or "").startswith("[playing]")
 
 
-def _silence_others():
-    if before_play is None:
-        return
+def _silence_spotify():
+    """Pause Spotify on this box before mpd starts: ALSA would mix the two
+
+    The reverse is librespot's own hook (config/librespot-event.sh). Never
+    allowed to stop the card from playing.
+    """
     try:
-        before_play()
+        # Lazy import to avoid circular dependency: spotify imports utils,
+        # which imports AudioPlayer
+        import spotify
+        spotify.pause_if_playing_here()
     except Exception:
-        logging.exception("Could not silence the other source")
+        logging.exception("Could not silence Spotify")
 
 
 def queue_files():
@@ -102,7 +112,7 @@ class AudioPlayer:
 
     def play(self):
         logging.info("Playing: %s", self.location)
-        _silence_others()
+        _silence_spotify()
         if (mpc("-q", "clear") is None
                 or mpc("-q", "add", self.location) is None):
             # Usually a location that is not in mpd's library: a typo at
@@ -157,7 +167,7 @@ class AudioPlayer:
             mpc("-q", "pause")
             self.playing = False
         else:
-            _silence_others()
+            _silence_spotify()
             mpc("-q", "play")
             self.playing = True
         self.playback_started = True
@@ -175,6 +185,7 @@ class AudioPlayer:
                          self.rfid)
             self.play()
             return
+        self._silence_spotify_if_paused()
         mpc("-q", "next")
         self.playing = True
         logging.info("Next track")
@@ -193,9 +204,20 @@ class AudioPlayer:
             logging.info("Restarted the current track")
             return
 
+        self._silence_spotify_if_paused()
         mpc("-q", "prev")
         self.playing = True
         logging.info("Previous track")
+
+    @staticmethod
+    def _silence_spotify_if_paused():
+        """A skip on a paused card starts it, perhaps under a phone's music
+
+        Only then: while the card plays, Spotify was silenced already, and
+        asking again would cost every skip a round trip.
+        """
+        if not mpd_is_playing():
+            _silence_spotify()
 
     def _elapsed_seconds(self):
         """Seconds into the current track, or 0 if it cannot be read"""

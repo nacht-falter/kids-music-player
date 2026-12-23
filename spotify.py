@@ -284,66 +284,51 @@ def check_refresh_token_age():
 
 
 
-def configured_device_id():
-    return os.environ.get("SPOTIFY_DEVICE_ID")
-
-
-def current_playback():
-    """The account's live playback payload, or None
+def device_is_playing():
+    """Whether this box is playing anything from Spotify, whoever started it
 
     Deliberately independent of any SpotifyPlayer: music can be playing on
-    this box with no card loaded - pushed from a phone, or left running in
-    spotifyd across a restart of the player - and then there is no player
-    object to ask. See live.SpotifyLive.
+    this box with no Spotify card loaded - pushed from a phone, or left
+    running across a restart of the player.
 
-    None on any doubt (no token, no device configured, network error) as well
-    as on 204, nothing playing anywhere. The idle watchdog reads that as "not
-    playing", so failing closed keeps the battery-saving behaviour rather than
-    pinning the device awake.
+    False on any doubt (no token, no device configured, network error): the
+    idle watchdog uses this to *prevent* a shutdown, so failing closed keeps
+    the battery-saving behaviour rather than pinning the device awake.
     """
-    if not configured_device_id():
-        return None
+    device_id = os.environ.get("SPOTIFY_DEVICE_ID")
+    if not device_id:
+        return False
     try:
         token = get_auth_manager().get_token()
         if not token:
-            return None
+            return False
         response = _api(
             "get", "https://api.spotify.com/v1/me/player",
             headers={"Authorization": "Bearer " + token})
         if response.status_code == 204:
-            return None
+            return False
         response.raise_for_status()
-        return response.json()
+        playback = response.json()
+        return ((playback.get("device") or {}).get("id") == device_id
+                and bool(playback.get("is_playing")))
     except (requests.RequestException, ValueError) as e:
-        logging.debug("Could not read the current playback: %s", e)
-        return None
-
-
-def device_command(verb, endpoint):
-    """pause/play/next/previous on this device, whatever it is playing
-
-    For content that is not a card's - a podcast pushed from a phone, say -
-    which the buttons now control rather than replace (TODO 43). A card's own
-    playback goes through its SpotifyPlayer instead, which keeps the position
-    bookkeeping. True on success; a failure is logged and made audible, since
-    a button press is always behind it.
-    """
-    url = (f"https://api.spotify.com/v1/me/player/{endpoint}"
-           f"?device_id={configured_device_id()}")
-    try:
-        token = get_auth_manager().get_token()
-        if not token:
-            raise SpotifyAuthError("No Spotify access token available")
-        kwargs = {"json": {}} if endpoint == "play" else {}
-        response = _api(verb, url, headers={"Authorization": "Bearer " + token},
-                        **kwargs)
-        response.raise_for_status()
-        logging.info("Spotify %s on content that is not a card's", endpoint)
-        return True
-    except requests.RequestException as e:
-        logging.error("Spotify %s failed: %s", endpoint, e)
-        utils.play_sound("playback_error")
+        logging.debug("Could not check whether the device is playing: %s", e)
         return False
+
+
+def pause_if_playing_here():
+    """Pause this box's Spotify, before a local card starts
+
+    Asks first: pausing what is not playing is an error to Spotify.
+    """
+    if not device_is_playing():
+        return
+    logging.info("Pausing Spotify for a local card")
+    response = _api(
+        "put", "https://api.spotify.com/v1/me/player/pause?device_id="
+        + os.environ["SPOTIFY_DEVICE_ID"],
+        headers={"Authorization": "Bearer " + get_auth_manager().get_token()})
+    response.raise_for_status()
 
 
 _auth_manager = None
@@ -402,11 +387,6 @@ class SpotifyPlayer:
         # track, True when we asked for a change without naming it, None when
         # we asked for nothing.
         self.expected_track = None
-        # The payload of the last status check, and when it arrived; see
-        # reuse_status_once().
-        self.last_playback = None
-        self.last_playback_at = None
-        self._reuse_status = False
         logging.info("SpotifyPlayer initialized for RFID %s", rfid)
 
     def _get_headers(self):
@@ -805,13 +785,9 @@ class SpotifyPlayer:
                 # kept it True after playback stopped, so callers reasoning
                 # about whether we are still playing read stale state.
                 self.playing = False
-                self.last_playback = None
-                self.last_playback_at = time.monotonic()
                 return None
             response.raise_for_status()
             playback = response.json()
-            self.last_playback = playback
-            self.last_playback_at = time.monotonic()
             # Spotify sends explicit nulls for these, so a dict default is not
             # enough - it only applies when the key is absent.
             device_id = (playback.get("device") or {}).get("id")
@@ -826,35 +802,8 @@ class SpotifyPlayer:
                 self._note_track(playback)
             return playback
         except requests.RequestException as e:
-            self.last_playback = None
-            self.last_playback_at = None
             self.handle_exception("Playback status check failed", e)
             return None
-
-    # How old a handed-over status check may be. A press acts within a
-    # fraction of a second of its look; anything older is asked again.
-    REUSE_STATUS_SECONDS = 2.0
-
-    def reuse_status_once(self):
-        """Let the next decision use the status check just taken
-
-        For a button press that has just looked (live.SpotifyLive.snapshot)
-        and now acts: a press should cost one round trip, not two. One-shot,
-        so a status check taken for anything else - the watchdog's, say -
-        never decides a press; and age-limited, so a hand-over that was never
-        used (a press on content that is no card) cannot decide a later one.
-        """
-        self._reuse_status = True
-
-    def _fresh_playback(self):
-        """The status check handed over for this decision, or a new one"""
-        handed_over = getattr(self, "_reuse_status", False)
-        self._reuse_status = False
-        if (handed_over and self.last_playback_at is not None
-                and time.monotonic() - self.last_playback_at
-                < self.REUSE_STATUS_SECONDS):
-            return self.last_playback
-        return self.check_playback_status()
 
     def play(self):
         url = self._device_url("play")
@@ -931,7 +880,7 @@ class SpotifyPlayer:
     def toggle_playback(self):
         # Refresh first: a phone may have paused, started or taken the session
         # since we last looked, and every decision below depends on that.
-        playback = self._fresh_playback()
+        playback = self.check_playback_status()
 
         if self.playing:
             self.pause_playback()
@@ -964,7 +913,7 @@ class SpotifyPlayer:
         caller can act on it. Returns False after reclaiming, in which case
         the press has been spent restarting our album instead.
         """
-        playback = self._fresh_playback()
+        playback = self.check_playback_status()
         if self.owns_playback(playback):
             return True
         logging.info(

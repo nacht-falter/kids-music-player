@@ -7,7 +7,6 @@ import subprocess
 import threading
 import time
 
-import live
 import utils
 
 try:
@@ -78,13 +77,6 @@ class PlayerActionHandler:
         self._spotify_state = threading.Lock()
         self._spotify_busy = False
         self._held_press = None
-
-        # Asks the speaker what it is playing; built on first press, so tests
-        # and the IR thread's startup do not touch Spotify or mpd. The context
-        # this handler paused when it was not a card's, so the next play
-        # press resumes it rather than replacing it with the last card.
-        self.live = None
-        self._paused_foreign = None
 
         # Detected once: the control does not change while we run, and probing
         # on every keypress would add a subprocess to each one.
@@ -209,56 +201,15 @@ class PlayerActionHandler:
             with self.player_lock:
                 utils.shutdown(self.get_player())
 
-    def _live(self):
-        if self.live is None:
-            self.live = live.backend()
-        return self.live
-
-    def _foreign_snapshot(self, player):
-        """The playback a press acts on instead of the card, or None (TODO 43)
-
-        Buttons control what is audible on this box, whoever started it: a
-        phone's podcast is paused or skipped, not replaced by a card. Paused
-        playback counts only if this handler paused it, so play resumes it;
-        any other paused playback - left over from a phone, or from before a
-        reboot - is not ours to continue, and the press goes to the card.
-        None: the card decides (its own playback, or a silent box).
-
-        Each source is looked at separately: with two of them paused, a single
-        "what is here" answer picked whichever came first (2026-12-18).
-        """
-        backend = self._live()
-        snaps = backend.snapshots(player)
-        for snap in snaps:
-            if snap.playing:
-                if player and backend.owned_by(player, snap):
-                    return None
-                return snap
-        for snap in snaps:
-            if snap.here and (snap.source, snap.context) == self._paused_foreign:
-                return snap
-        return None
+    # Buttons always control the current card, whatever else is audible.
+    # Controlling "what is playing here" instead was built and removed again
+    # (TODO 43): it had to ask Spotify's servers first, and they can go on
+    # reporting "playing" long after librespot stopped - every press went to
+    # Spotify while a local card played on (toem3, 2026-12-22).
 
     def _handle_toggle_playback(self):
         with self.player_lock:
             player = self.get_player()
-            foreign = self._foreign_snapshot(player)
-            if foreign and foreign.playing:
-                logging.info("Pausing playback that is not a card's.")
-                utils.play_sound("toggle_playback")
-                if self._live().pause(foreign):
-                    self._paused_foreign = (foreign.source, foreign.context)
-                return
-            if foreign:
-                # Paused, and by this handler - see _foreign_snapshot().
-                logging.info("Resuming playback that is not a card's.")
-                utils.play_sound("toggle_playback")
-                self._live().resume(foreign)
-                self._paused_foreign = None
-                return
-            # Nothing of ours to resume: the card decides, and anything this
-            # handler paused earlier is no longer the thing play resumes.
-            self._paused_foreign = None
             if player:
                 logging.info("Toggle playback action triggered.")
                 utils.play_sound("toggle_playback")
@@ -278,12 +229,6 @@ class PlayerActionHandler:
     def _handle_next_track(self):
         with self.player_lock:
             player = self.get_player()
-            foreign = self._foreign_snapshot(player)
-            if foreign:
-                logging.info("Next track on playback that is not a card's.")
-                utils.play_sound("next_track")
-                self._live().next(foreign)
-                return
             if player:
                 logging.info("Next track action triggered.")
                 utils.play_sound("next_track")
@@ -296,12 +241,6 @@ class PlayerActionHandler:
     def _handle_previous_track(self):
         with self.player_lock:
             player = self.get_player()
-            foreign = self._foreign_snapshot(player)
-            if foreign:
-                logging.info("Previous track on playback that is not a card's.")
-                utils.play_sound("previous_track")
-                self._live().previous(foreign)
-                return
             if player:
                 logging.info("Previous track action triggered.")
                 utils.play_sound("previous_track")
@@ -436,16 +375,10 @@ class PlayerActionHandler:
                     new_player = utils.create_player(music_data)
                     if new_player:
                         self.set_player(new_player)
-                        # play(), not toggle_playback(). Toggle was for a
-                        # restart under the card's own running album, where a
-                        # pause press must not jump to the stored position.
-                        # That press is now handled before this point, as
-                        # playback this box did not start (TODO 43), so the
-                        # box is silent here. Toggle then did harm: the
-                        # transfer in create_player() keeps the current state,
-                        # so a phone's playing session arrived playing and the
-                        # toggle paused it - the press left silence (toem3,
-                        # 2026-12-18).
+                        # play(), not toggle_playback(): the press asks for
+                        # the card, but a phone may be playing here, and a
+                        # toggle would only pause that and leave silence
+                        # (toem3, 2026-12-18).
                         new_player.play()
                 except Exception:
                     logging.exception("Failed to create player.")

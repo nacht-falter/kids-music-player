@@ -475,18 +475,12 @@ as Spotify starts playing, including when the music is pushed from a phone.
 
 ### What the buttons act on
 
-The buttons act on whatever is audible on the box, not only on a scanned card. A
-podcast pushed from a phone, or an mpd queue started from the command line, is
-paused, resumed and skipped like a card's album; it is not replaced by the last card.
-Only when the box is silent (nothing loaded, or the Spotify session has moved to
-another speaker) does play start the box's own card again. After a reboot that is
-always the last card played, never other content.
-
-Playback the player did not start is never turned into a card on its own, even when
-it is a card's album (for example after a restart of the player under running
-music): only a scan or a play press loads a card. Until then the music keeps the box
-awake and the buttons control it, but its position is not saved. The position of
-content that is not the loaded card's is never saved.
+The buttons always control the current card: the last one scanned, or after a reboot
+the last one played. Music from elsewhere, such as a podcast pushed from a phone,
+keeps the box awake but is never turned into a card, and its position is never saved.
+Pressing play while it plays goes back to the card; with a Spotify card loaded, the
+first press pauses it and the next one starts the card. To skip within a phone's
+music, use the phone.
 
 ## Troubleshooting
 

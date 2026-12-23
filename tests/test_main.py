@@ -8,17 +8,15 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 import buttons
-import live
 from main import RFIDMusicPlayer
 
 
-def _speaker(snap):
-    """A live backend reporting `snap`"""
-    speaker = MagicMock(spec=live.Speaker)
-    speaker.sources = {"spotify": MagicMock()}
-    speaker.snapshot.return_value = snap
-    speaker.seen_by.return_value = snap
-    return speaker
+@pytest.fixture(autouse=True)
+def sources():
+    """Nothing playing on the box, unless a test says so"""
+    with patch("main.local.mpd_is_playing", return_value=False) as mpd, \
+            patch("main.spotify.device_is_playing", return_value=False) as sp:
+        yield MagicMock(mpd=mpd, spotify=sp)
 
 
 @pytest.fixture(params=[buttons.GpioButtonHandler, buttons.IrReceiver],
@@ -31,7 +29,6 @@ def app(request):
     # it is asked for, which hid a call to a method neither handler has until a
     # card scan crashed the service on the device.
     application.button_handler = MagicMock(spec=request.param)
-    application.live = _speaker(live.IDLE)
     return application
 
 
@@ -191,11 +188,11 @@ def test_paused_playback_is_not_activity(app):
     assert app.last_activity == 0, "paused playback kept the device awake"
 
 
-def test_streaming_without_a_card_counts_as_activity(app):
+def test_streaming_without_a_card_counts_as_activity(app, sources):
     """Nothing has been scanned since boot, so there is no player to ask"""
     app.player = None
     app.last_activity = 0
-    app.live = _speaker(live.Snapshot("playing", "spotify:show:podcast"))
+    sources.spotify.return_value = True
 
     app.record_playback_activity()
 
@@ -206,7 +203,6 @@ def test_streaming_without_a_card_counts_as_activity(app):
 def test_idle_without_a_card_is_not_activity(app):
     app.player = None
     app.last_activity = 0
-    app.live = _speaker(live.IDLE)
 
     app.record_playback_activity()
 
@@ -344,12 +340,12 @@ def test_setup_without_a_reader_does_not_wait_for_it(app, caplog):
 
 # --- music with no card loaded is observed, never adopted (TODO 43) ---------
 
-def test_a_card_left_playing_across_a_restart_stays_unloaded(app):
+def test_a_card_left_playing_across_a_restart_stays_unloaded(app, sources):
     """Only a scan or press loads a card (Johannes, 2026-12-18) - but the
     music still keeps the box awake"""
     app.player = None
     app.last_activity = 0
-    app.live = _speaker(live.Snapshot("playing", ("Album/01.mp3",), "mpd"))
+    sources.mpd.return_value = True
 
     with patch("main.utils") as mock_utils:
         app.record_playback_activity()
@@ -359,14 +355,25 @@ def test_a_card_left_playing_across_a_restart_stays_unloaded(app):
     assert app.last_activity > 0
 
 
-def test_the_other_source_playing_keeps_the_box_awake(app):
+def test_the_other_source_playing_keeps_the_box_awake(app, sources):
     """A paused local card must not make a phone's Spotify count as idle"""
     player = MagicMock(playing=False)
     app.player = player
     app.last_activity = 0
-    app.live = _speaker(live.Snapshot("playing", "spotify:show:p", "spotify"))
+    sources.spotify.return_value = True
 
     app.record_playback_activity()
 
     assert app.last_activity > 0
     assert app.box_playing is True
+
+
+def test_a_spotify_card_is_not_asked_about_twice(app, sources):
+    """Its own refresh has just asked Spotify"""
+    import spotify
+    app.player = MagicMock(spec=spotify.SpotifyPlayer, playing=False)
+
+    app.record_playback_activity()
+
+    sources.spotify.assert_not_called()
+    assert app.box_playing is False
