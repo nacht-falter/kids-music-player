@@ -8,7 +8,7 @@ import subprocess
 import time
 
 import db_setup
-from local import AudioPlayer
+from local import AudioPlayer, mpd_is_ready
 
 try:
     import led
@@ -254,7 +254,20 @@ def create_player(music_data, retries=10, delay=1):
         return None
 
     elif source == "local":
-        return AudioPlayer(rfid, playback_state, location)
+        # mpd is a user service and comes up seconds after this player, so a
+        # card scanned right after power-on was refused (toem3, 2026-12-30).
+        for attempt in range(retries):
+            if mpd_is_ready():
+                if attempt:
+                    logging.info("mpd available after %d attempts", attempt + 1)
+                return AudioPlayer(rfid, playback_state, location)
+            logging.warning("mpd not ready (attempt %d/%d)",
+                            attempt + 1, retries)
+            if attempt < retries - 1:
+                time.sleep(delay)
+
+        logging.error("mpd did not answer after %d attempts", retries)
+        return None
 
     else:
         logging.warning("Unknown music source: %s", source)

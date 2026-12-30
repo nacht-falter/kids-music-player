@@ -37,6 +37,11 @@ def status_line(quiet=False):
     return lines[1] if len(lines) > 1 else None
 
 
+def mpd_is_ready():
+    """Whether mpd answers at all - at boot it comes up after the player does"""
+    return mpc("status", quiet=True) is not None
+
+
 def mpd_is_playing():
     """Whether mpd is playing anything, card or not
 

@@ -50,11 +50,39 @@ def test_create_player_local(monkeypatch):
             self.playback_state = playback_state
             self.location = location
     monkeypatch.setattr("utils.AudioPlayer", DummyAudioPlayer)
+    monkeypatch.setattr("utils.mpd_is_ready", lambda: True)
     music_data = {"rfid": "abc", "source": "local", "playback_state": None, "location": "/music/abc"}
     player = create_player(music_data)
     assert isinstance(player, DummyAudioPlayer)
     assert player.rfid == "abc"
     assert player.location == "/music/abc"
+
+LOCAL_CARD = {"rfid": "abc", "source": "local", "location": "Album"}
+
+
+def test_create_player_does_not_wait_when_mpd_is_up():
+    with patch("utils.mpd_is_ready", return_value=True) as ready, \
+            patch("utils.time.sleep") as sleep:
+        assert create_player(LOCAL_CARD) is not None
+    ready.assert_called_once()
+    sleep.assert_not_called()
+
+
+def test_create_player_waits_for_mpd_at_boot():
+    """A card scanned 4s before mpd was up got the error sound (toem3,
+    2026-12-30)"""
+    with patch("utils.mpd_is_ready", side_effect=[False, False, True]), \
+            patch("utils.time.sleep") as sleep:
+        assert create_player(LOCAL_CARD) is not None
+    assert sleep.call_count == 2
+
+
+def test_create_player_gives_up_when_mpd_never_answers():
+    with patch("utils.mpd_is_ready", return_value=False) as ready, \
+            patch("utils.time.sleep"):
+        assert create_player(LOCAL_CARD, retries=3) is None
+    assert ready.call_count == 3
+
 
 def test_create_player_spotify(monkeypatch):
     class DummySpotifyPlayer:
@@ -646,5 +674,6 @@ def test_local_card_on_a_local_only_device_still_plays(monkeypatch):
     for key in ("SPOTIFY_USERCREDS", "SPOTIFY_REFRESH_TOKEN", "SPOTIFY_DEVICE_ID"):
         monkeypatch.delenv(key, raising=False)
     from local import AudioPlayer
+    monkeypatch.setattr("utils.mpd_is_ready", lambda: True)
     player = create_player({"rfid": "1", "source": "local", "location": "Album"})
     assert isinstance(player, AudioPlayer)

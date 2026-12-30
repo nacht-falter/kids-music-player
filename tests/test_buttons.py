@@ -258,6 +258,12 @@ class TestTogglingWithNoPlayer:
         self._press_with_last_played(handler, player)
         handler.set_player.assert_called_once_with(player)
 
+    def test_a_player_that_never_got_ready_is_audible(self, handler):
+        """create_player returns None once its retries are spent"""
+        mock_utils = self._press_with_last_played(handler, None)
+        handler.set_player.assert_not_called()
+        mock_utils.play_sound.assert_called_with("playback_error")
+
     def test_missing_last_played_is_audible(self, handler):
         with patch("buttons.utils") as mock_utils, patch("buttons.led", None):
             mock_utils.get_music_data.return_value = None

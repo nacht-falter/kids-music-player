@@ -302,6 +302,16 @@ def test_mpd_is_playing(fake_mpc, status, playing):
     assert local.mpd_is_playing() is playing
 
 
+def test_mpd_is_ready_when_it_answers_even_if_stopped(fake_mpc):
+    fake_mpc.status = STOPPED
+    assert local.mpd_is_ready() is True
+
+
+def test_mpd_is_not_ready_when_the_connection_is_refused(fake_mpc):
+    fake_mpc.fail = {"status"}
+    assert local.mpd_is_ready() is False
+
+
 # --- a box with both: ALSA would mix Spotify with the card ------------------
 
 def test_a_card_silences_spotify_before_playing(fake_mpc, silence):

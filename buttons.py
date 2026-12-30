@@ -380,6 +380,9 @@ class PlayerActionHandler:
                         # toggle would only pause that and leave silence
                         # (toem3, 2026-12-18).
                         new_player.play()
+                    else:
+                        # Retries spent: say so, as main.py does for a scan.
+                        utils.play_sound("playback_error")
                 except Exception:
                     logging.exception("Failed to create player.")
                     utils.play_sound("playback_error")
